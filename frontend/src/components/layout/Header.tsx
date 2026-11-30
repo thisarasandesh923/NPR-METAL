@@ -14,6 +14,7 @@ const SCREEN_TITLE_KEYS: Record<AppScreen, keyof Translations> = {
   "cashier-dashboard": "navCashierDashboard",
   "new-invoice": "navNewInvoice",
   invoices: "navInvoiceHistory",
+  customers: "navCustomers",
   "invoice-detail": "invoiceDetailTitle",
   "material-prices": "navPriceManagement",
   "daily-operations": "navDailyOperations",

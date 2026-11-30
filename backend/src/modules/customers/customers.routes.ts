@@ -10,6 +10,7 @@ export function createCustomersRouter(
   const router = Router();
   const controller = new CustomersController(customersService);
 
+  // Preserve existing customer search and creation endpoints
   router.get(
     "/",
     requireAuth,
@@ -23,6 +24,29 @@ export function createCustomersRouter(
     controller.create
   );
 
+  // Paginated directory with dynamic balance aggregates
+  router.get(
+    "/directory",
+    requireAuth,
+    requireRole("OWNER", "CASHIER"),
+    controller.directory
+  );
+
+  // Customer details with linked invoice history
+  router.get(
+    "/:id",
+    requireAuth,
+    requireRole("OWNER", "CASHIER"),
+    controller.getById
+  );
+
+  // Owner-only customer update
+  router.put(
+    "/:id",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.update
+  );
+
   return router;
 }
-

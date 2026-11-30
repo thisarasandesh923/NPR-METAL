@@ -54,6 +54,7 @@ export interface Translations {
   navCashierDashboard: string;
   navNewInvoice: string;
   navInvoiceHistory: string;
+  navCustomers: string;
   navDailyOperations: string;
   navOwnerDashboard: string;
   navApprovals: string;
@@ -118,6 +119,10 @@ export interface Translations {
   transportFeeLkr: string;
   stepPayment: string;
   stepPaymentSubtitle: string;
+  stepRemarks: string;
+  stepRemarksSubtitle: string;
+  invoiceRemarksLabel: string;
+  invoiceRemarksPlaceholder: string;
   initialCashReceived: string;
   creditInvoiceShortcut: string;
   fullPaymentShortcut: string;
@@ -262,6 +267,7 @@ export const translations: Record<Language, Translations> = {
     navCashierDashboard: "Cashier Dashboard",
     navNewInvoice: "New Invoice",
     navInvoiceHistory: "Invoice History",
+    navCustomers: "Customers",
     navDailyOperations: "Daily Operations",
     navOwnerDashboard: "Owner Dashboard",
     navApprovals: "Approvals Queue",
@@ -326,6 +332,10 @@ export const translations: Record<Language, Translations> = {
     transportFeeLkr: "Transport Fee (LKR)",
     stepPayment: "Initial Cash Payment",
     stepPaymentSubtitle: "Enter cash received now (0 for credit invoice, or partial/full payment)",
+    stepRemarks: "Remarks / විශේෂ සටහන්",
+    stepRemarksSubtitle: "Optional notes or special delivery instructions for this invoice",
+    invoiceRemarksLabel: "Remarks / විශේෂ සටහන්",
+    invoiceRemarksPlaceholder: "Enter optional remarks or special instructions (e.g. Delivery via Gate 2, Site contact)...",
     initialCashReceived: "Initial Cash Received (LKR)",
     creditInvoiceShortcut: "Credit (0)",
     fullPaymentShortcut: "Pay Full",
@@ -469,6 +479,7 @@ export const translations: Record<Language, Translations> = {
     navCashierDashboard: "ප්‍රධාන පුවරුව",
     navNewInvoice: "නව බිල්පත",
     navInvoiceHistory: "බිල්පත් ඉතිහාසය",
+    navCustomers: "පාරිභෝගිකයින්",
     navDailyOperations: "දෛනික මෙහෙයුම්",
     navOwnerDashboard: "හිමිකරු පුවරුව",
     navApprovals: "අනුමැතිය සඳහා පෝලිම",
@@ -533,6 +544,10 @@ export const translations: Record<Language, Translations> = {
     transportFeeLkr: "ප්‍රවාහන ගාස්තුව (රු.)",
     stepPayment: "4. ආරම්භක මුදල් ගෙවීම (Cash Payment)",
     stepPaymentSubtitle: "දැනට ලැබුණු මුදල් ඇතුළත් කරන්න (ණය බිල්පතක් නම් 0, නැතහොත් කොටසක් හෝ සම්පූර්ණ මුදල)",
+    stepRemarks: "Remarks / විශේෂ සටහන්",
+    stepRemarksSubtitle: "මෙම බිල්පත සඳහා විකල්ප සටහන් හෝ විශේෂ ප්‍රවාහන උපදෙස්",
+    invoiceRemarksLabel: "Remarks / විශේෂ සටහන්",
+    invoiceRemarksPlaceholder: "විකල්ප සටහන් ඇතුළත් කරන්න (උදා: ගේට්ටුව 2 මඟින් භාරදීම, අඩවි භාරකරු)...",
     initialCashReceived: "ලැබුණු මුදල් ප්‍රමාණය (රු.)",
     creditInvoiceShortcut: "ණය බිල්පතක් (0)",
     fullPaymentShortcut: "සම්පූර්ණ ගෙවීම",

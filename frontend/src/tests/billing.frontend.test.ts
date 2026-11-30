@@ -283,7 +283,7 @@ describe("Phase 4 Billing MVP — Frontend Invoice, Payment, A5 Print & Owner Vi
       "5000.00"
     );
     await setInputValue(
-      container.querySelector("input[name='initialPaymentAmount']") as HTMLInputElement,
+      container.querySelector("input[name='initialPaymentAmount'], input[name='initialCashTendered']") as HTMLInputElement,
       "10000.00"
     );
 

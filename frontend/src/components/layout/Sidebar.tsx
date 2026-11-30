@@ -19,6 +19,7 @@ const SCREEN_NAV_KEYS: Record<AppScreen, keyof Translations> = {
   "cashier-dashboard": "navCashierDashboard",
   "new-invoice": "navNewInvoice",
   invoices: "navInvoiceHistory",
+  customers: "navCustomers",
   "daily-operations": "navDailyOperations",
   "owner-dashboard": "navOwnerDashboard",
   approvals: "navApprovals",

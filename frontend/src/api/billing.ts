@@ -1,6 +1,9 @@
 import { apiRequest } from "./client.ts";
 import type {
+  CreateCustomerInput,
   CreateInvoiceRequest,
+  CustomerDetail,
+  CustomerDirectoryResponse,
   CustomerRecord,
   InvoiceDetail,
   InvoicePaymentRecord,
@@ -8,6 +11,7 @@ import type {
   MaterialCatalogItem,
   OwnerOverviewMetrics,
   RecordPaymentRequest,
+  UpdateCustomerInput,
 } from "../types/billing.ts";
 
 export async function fetchMaterials(
@@ -30,16 +34,61 @@ export async function searchCustomers(query = ""): Promise<CustomerRecord[]> {
   return data.customers;
 }
 
-export async function createCustomerRequest(input: {
-  name: string;
-  phone: string;
-  location: string;
-  notes?: string | null;
-}): Promise<CustomerRecord> {
+export async function createCustomerRequest(
+  input: CreateCustomerInput
+): Promise<CustomerRecord> {
   const data = await apiRequest<{ customer: CustomerRecord }>("/api/customers", {
     method: "POST",
     body: input,
   });
+  return data.customer;
+}
+
+export async function fetchCustomerDirectory(params?: {
+  q?: string;
+  hasBalance?: boolean;
+  page?: number;
+  limit?: number;
+}): Promise<CustomerDirectoryResponse> {
+  const searchParams = new URLSearchParams();
+  if (params?.q?.trim()) {
+    searchParams.set("q", params.q.trim());
+  }
+  if (params?.hasBalance) {
+    searchParams.set("hasBalance", "true");
+  }
+  if (params?.page) {
+    searchParams.set("page", String(params.page));
+  }
+  if (params?.limit) {
+    searchParams.set("limit", String(params.limit));
+  }
+  const qs = searchParams.toString() ? `?${searchParams.toString()}` : "";
+  const data = await apiRequest<CustomerDirectoryResponse>(
+    `/api/customers/directory${qs}`,
+    { method: "GET" }
+  );
+  return data;
+}
+
+export async function fetchCustomerDetail(id: number): Promise<CustomerDetail> {
+  const data = await apiRequest<CustomerDetail>(`/api/customers/${id}`, {
+    method: "GET",
+  });
+  return data;
+}
+
+export async function updateCustomerRequest(
+  id: number,
+  input: UpdateCustomerInput
+): Promise<CustomerRecord> {
+  const data = await apiRequest<{ customer: CustomerRecord }>(
+    `/api/customers/${id}`,
+    {
+      method: "PUT",
+      body: input,
+    }
+  );
   return data.customer;
 }
 

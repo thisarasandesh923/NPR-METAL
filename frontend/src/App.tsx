@@ -12,6 +12,7 @@ import {
   saveNavigation,
 } from "./features/auth/authNavigation.ts";
 import { ProtectedRoute } from "./features/auth/components/ProtectedRoute.tsx";
+import { CustomersPage } from "./features/customers/CustomersPage.tsx";
 import { CashierDashboard } from "./features/dashboard/components/CashierDashboard.tsx";
 import { InvoiceDetailPage } from "./features/invoices/components/InvoiceDetailPage.tsx";
 import { InvoiceHistoryPage } from "./features/invoices/components/InvoiceHistoryPage.tsx";
@@ -190,6 +191,18 @@ export function AuthenticatedAppShell() {
                   }
                 >
                   <PayrollPage />
+                </ProtectedRoute>
+              ) : activeScreen === "customers" ? (
+                <ProtectedRoute
+                  allowedRoles={["OWNER", "CASHIER"]}
+                  onFallbackHome={() =>
+                    navigateTo(getDefaultScreenForRole(user.role))
+                  }
+                >
+                  <CustomersPage
+                    isOwner={user.role === "OWNER"}
+                    onSelectInvoice={openInvoice}
+                  />
                 </ProtectedRoute>
               ) : activeScreen === "daily-operations" ? (
                 <DailyOperationsPage user={user} />

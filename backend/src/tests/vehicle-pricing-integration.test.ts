@@ -718,7 +718,7 @@ describe("Vehicle-Specific Material Pricing (ft³) — Real PostgreSQL 17 + npr_
            status, issued_by_user_id,
            vehicle_category, unit_snapshot
          ) VALUES (
-           'NPR-INV-HIST01', $1, 'Historical Client', '0770001122',
+           'NPR-INV-HIST-${suffix}', $1, 'Historical Client', '0770001122',
            'Kurunegala Old Yard', 0.00, 0.00, 0.00,
            'DRAFT', $2,
            NULL, 'm³'
@@ -749,7 +749,7 @@ describe("Vehicle-Specific Material Pricing (ft³) — Real PostgreSQL 17 + npr_
         `INSERT INTO public.payments (
            receipt_number, invoice_id, cashier_user_id, amount, payment_method, idempotency_key
          ) VALUES (
-           'NPR-REC-HIST01', $1, $2, 24000.00, 'CASH', 'idem-hist-payment-12345678'
+           'NPR-REC-HIST-${suffix}', $1, $2, 24000.00, 'CASH', 'idem-hist-payment-${suffix}'
          )`,
         [oldInvId, ownerUserId]
       );

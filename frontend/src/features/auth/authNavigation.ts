@@ -170,6 +170,11 @@ export function getNavItemsForRole(role: UserRole): RoleNavItem[] {
         screen: "payroll",
       },
       {
+        label: "Customers",
+        icon: "customers",
+        screen: "customers",
+      },
+      {
         label: "Invoice History",
         icon: "history",
         screen: "invoices",
@@ -197,6 +202,11 @@ export function getNavItemsForRole(role: UserRole): RoleNavItem[] {
       label: "Invoice History",
       icon: "history",
       screen: "invoices",
+    },
+    {
+      label: "Customers",
+      icon: "customers",
+      screen: "customers",
     },
     {
       label: "Price Management",

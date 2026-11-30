@@ -60,6 +60,8 @@ export interface InvoiceSummaryDto {
   businessDate: string;
   vehicleCategory?: VehicleCategory | null;
   unitSnapshot?: string;
+  remarks?: string | null;
+  invoiceRemarks?: string | null;
 }
 
 export interface InvoicePaymentAdjustmentDto {
@@ -101,5 +103,7 @@ export interface CreateInvoiceInput {
   initialPaymentAmount?: string | number;
   initialCashTendered?: string | number;
   initialPaymentNotes?: string | null;
+  remarks?: string | null;
+  invoiceRemarks?: string | null;
   idempotencyKey: string;
 }

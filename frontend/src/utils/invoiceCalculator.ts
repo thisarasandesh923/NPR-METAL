@@ -56,8 +56,13 @@ export function calculatePaidAndBalance(
 
 export function determinePaymentStatus(
   paidAmount: number,
-  balance: number
+  balance: number,
+  isOverpayment = false
 ): PaymentStatus {
+  if (isOverpayment) {
+    return "Invalid (Overpaid)";
+  }
+
   if (paidAmount <= 0) {
     return "Unpaid";
   }
@@ -82,7 +87,7 @@ export function calculateInvoiceTotals(
     cashReceived,
     grandTotal
   );
-  const paymentStatus = determinePaymentStatus(paidAmount, balance);
+  const paymentStatus = determinePaymentStatus(paidAmount, balance, isOverpayment);
 
   return {
     subtotal,

@@ -36,6 +36,8 @@ export function NewInvoicePage({ onCancel }: NewInvoicePageProps) {
     handleChangeTransportFee,
     cashReceived,
     handleChangeCashReceived,
+    remarks,
+    handleChangeRemarks,
     totals,
     isSubmitting,
     submitError,
@@ -176,6 +178,36 @@ export function NewInvoicePage({ onCancel }: NewInvoicePageProps) {
               overpaymentAmount={totals.overpaymentAmount}
               disabled={isSubmitting}
             />
+
+            <section className="invoice-panel">
+              <div className="invoice-panel-heading">
+                <span className="invoice-step">05</span>
+                <div>
+                  <h2>{t("stepRemarks")}</h2>
+                  <p>{t("stepRemarksSubtitle")}</p>
+                </div>
+              </div>
+              <div className="p-5 md:p-6">
+                <label className="block">
+                  <span className="form-label">
+                    {t("invoiceRemarksLabel")}{" "}
+                    <span className="font-normal text-slate-400">
+                      (Optional / විකල්ප)
+                    </span>
+                  </span>
+                  <textarea
+                    name="invoiceRemarks"
+                    rows={3}
+                    maxLength={1000}
+                    disabled={isSubmitting}
+                    className="form-control resize-y"
+                    value={remarks}
+                    onChange={(event) => handleChangeRemarks(event.target.value)}
+                    placeholder={t("invoiceRemarksPlaceholder")}
+                  />
+                </label>
+              </div>
+            </section>
           </div>
 
           <InvoiceSummaryCard

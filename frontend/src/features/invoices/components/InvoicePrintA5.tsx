@@ -341,6 +341,18 @@ export function InvoicePrintA5({
           </div>
         </div>
 
+        {/* Optional Invoice Remarks */}
+        {invoice.remarks && invoice.remarks.trim() !== "" && (
+          <div className="mt-2.5 rounded border border-slate-200 bg-slate-50/50 p-2 text-[10px] leading-snug">
+            <p className="font-bold text-[#092547]">
+              Remarks / විශේෂ සටහන්:
+            </p>
+            <p className="mt-0.5 whitespace-pre-wrap break-words text-slate-700">
+              {invoice.remarks}
+            </p>
+          </div>
+        )}
+
         {/* Invoice Footer */}
         <footer className="mt-4 pt-2">
           <p className="text-[9px] text-slate-500">

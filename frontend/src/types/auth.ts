@@ -17,6 +17,7 @@ export type AppScreen =
   | "new-invoice"
   | "invoices"
   | "invoice-detail"
+  | "customers"
   | "material-prices"
   | "daily-operations"
   | "approvals"

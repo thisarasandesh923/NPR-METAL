@@ -471,7 +471,7 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
 
     // Initial Payment: Full pay 7800.00 (48.00 * 100 + 3000.00)
     await setInputValue(
-      container.querySelector("input[name='initialPaymentAmount']") as HTMLInputElement,
+      container.querySelector("input[name='initialPaymentAmount'], input[name='initialCashTendered']") as HTMLInputElement,
       "7800.00"
     );
 

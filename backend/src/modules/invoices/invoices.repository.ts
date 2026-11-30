@@ -42,6 +42,7 @@ interface InvoiceLedgerRow {
   business_date: Date | string;
   vehicle_category: string | null;
   unit_snapshot: string | null;
+  invoice_remarks?: string | null;
 }
 
 interface InvoiceItemRow {
@@ -105,6 +106,8 @@ function mapSummaryRow(row: InvoiceLedgerRow): InvoiceSummaryDto {
     businessDate: formatDateOnly(row.business_date),
     vehicleCategory: (row.vehicle_category as VehicleCategory) || null,
     unitSnapshot: row.unit_snapshot || "m³",
+    remarks: row.invoice_remarks ?? null,
+    invoiceRemarks: row.invoice_remarks ?? null,
   };
 }
 
@@ -202,6 +205,7 @@ export async function insertDraftInvoice(
     issuedByUserId: string;
     vehicleCategory?: string | null;
     unitSnapshot?: string | null;
+    invoiceRemarks?: string | null;
   }
 ): Promise<{ id: number; invoiceNumber: string }> {
   const res = await client.query<{ id: string | number; invoice_number: string }>(
@@ -217,8 +221,9 @@ export async function insertDraftInvoice(
        status,
        issued_by_user_id,
        vehicle_category,
-       unit_snapshot
-     ) VALUES ($1, $2, $3, $4, $5, $6, 0.00, $6, 'DRAFT', $7, $8, $9)
+       unit_snapshot,
+       invoice_remarks
+     ) VALUES ($1, $2, $3, $4, $5, $6, 0.00, $6, 'DRAFT', $7, $8, $9, $10)
      RETURNING id, invoice_number`,
     [
       params.customerId,
@@ -230,6 +235,7 @@ export async function insertDraftInvoice(
       params.issuedByUserId,
       params.vehicleCategory ?? null,
       params.unitSnapshot ?? null,
+      params.invoiceRemarks ?? null,
     ]
   );
   return {
@@ -346,7 +352,8 @@ export async function listIssuedInvoices(
        ilv.issued_at,
        ilv.business_date::text AS business_date,
        ilv.vehicle_category,
-       ilv.unit_snapshot
+       ilv.unit_snapshot,
+       ilv.invoice_remarks
      FROM public.invoice_ledger_view ilv
      JOIN public.users u ON u.id = ilv.issued_by_user_id
      ${whereClause}
@@ -384,7 +391,8 @@ export async function findInvoiceDetailById(
        ilv.issued_at,
        ilv.business_date::text AS business_date,
        ilv.vehicle_category,
-       ilv.unit_snapshot
+       ilv.unit_snapshot,
+       ilv.invoice_remarks
      FROM public.invoice_ledger_view ilv
      JOIN public.users u ON u.id = ilv.issued_by_user_id
      WHERE ilv.invoice_id = $1

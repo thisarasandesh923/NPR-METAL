@@ -322,6 +322,23 @@ export function InvoicePrintThermal80({
           </div>
         </div>
 
+        {/* Optional Remarks */}
+        {invoice.remarks && invoice.remarks.trim() !== "" && (
+          <>
+            <div className="my-2 border-b border-dashed border-black/70" />
+
+            <div className="space-y-0.5 text-[15px] font-normal leading-snug">
+              <div className="font-medium text-black">
+                Remarks / විශේෂ සටහන්:
+              </div>
+
+              <div className="break-words whitespace-pre-wrap text-black">
+                {invoice.remarks}
+              </div>
+            </div>
+          </>
+        )}
+
         <div className="my-3 border-b border-dashed border-black/70" />
 
         {/* 7. Footer */}

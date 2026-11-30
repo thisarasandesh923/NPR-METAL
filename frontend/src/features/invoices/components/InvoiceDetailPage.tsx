@@ -284,6 +284,16 @@ export function InvoiceDetailPage({
                   </strong>
                 </p>
               )}
+              {invoice.remarks && invoice.remarks.trim() !== "" && (
+                <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs">
+                  <p className="font-bold text-[#092547]">
+                    Remarks / විශේෂ සටහන්:
+                  </p>
+                  <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">
+                    {invoice.remarks}
+                  </p>
+                </div>
+              )}
             </section>
 
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">

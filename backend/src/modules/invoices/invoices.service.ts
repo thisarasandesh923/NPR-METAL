@@ -38,6 +38,8 @@ function computeInvoiceRequestHash(
   actorUserId: string,
   input: CreateInvoiceInput
 ): string {
+  const normalizedRemarks =
+    (input.remarks ?? input.invoiceRemarks)?.trim() || null;
   const canonical = {
     actorUserId,
     customerId: input.customerId ?? null,
@@ -61,6 +63,7 @@ function computeInvoiceRequestHash(
       ? { initialCashTendered: String(input.initialCashTendered).trim() }
       : {}),
     initialPaymentNotes: input.initialPaymentNotes?.trim() ?? null,
+    ...(normalizedRemarks ? { remarks: normalizedRemarks } : {}),
   };
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
@@ -306,6 +309,9 @@ export class InvoicesService {
         );
       }
 
+      const normalizedRemarks =
+        (input.remarks ?? input.invoiceRemarks)?.trim() || null;
+
       const draft = await insertDraftInvoice(client, {
         customerId: resolvedCustomer.id,
         customerNameSnapshot: resolvedCustomer.name,
@@ -316,6 +322,7 @@ export class InvoicesService {
         issuedByUserId: actor.userId,
         vehicleCategory: input.vehicleCategory,
         unitSnapshot: "ft³",
+        invoiceRemarks: normalizedRemarks,
       });
 
       for (const line of computedLines) {

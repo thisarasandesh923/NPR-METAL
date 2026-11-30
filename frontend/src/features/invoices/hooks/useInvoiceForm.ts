@@ -50,6 +50,7 @@ export function useInvoiceForm() {
   const [withTransport, setWithTransport] = useState(false);
   const [transportFee, setTransportFee] = useState("0.00");
   const [cashReceived, setCashReceived] = useState("0.00");
+  const [remarks, setRemarks] = useState("");
 
   const [idempotencyKey, setIdempotencyKey] = useState(() => generateUuid());
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -158,6 +159,11 @@ export function useInvoiceForm() {
 
   const handleChangeCashReceived = (amount: string) => {
     setCashReceived(amount);
+    invalidateIdempotency();
+  };
+
+  const handleChangeRemarks = (text: string) => {
+    setRemarks(text);
     invalidateIdempotency();
   };
 
@@ -291,6 +297,8 @@ export function useInvoiceForm() {
     }
           : {}),
 
+        ...(remarks.trim() ? { remarks: remarks.trim() } : {}),
+
         idempotencyKey,
       };
 
@@ -321,6 +329,7 @@ export function useInvoiceForm() {
     setWithTransport(false);
     setTransportFee("0.00");
     setCashReceived("0.00");
+    setRemarks("");
     setPersistedInvoice(null);
     setSubmitError(null);
     setIdempotencyKey(generateUuid());
@@ -348,6 +357,8 @@ export function useInvoiceForm() {
     handleChangeTransportFee,
     cashReceived,
     handleChangeCashReceived,
+    remarks,
+    handleChangeRemarks,
     totals,
     isSubmitting,
     submitError,
