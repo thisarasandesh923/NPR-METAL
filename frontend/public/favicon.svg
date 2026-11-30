@@ -1,0 +1,19 @@
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <rect width="100" height="100" rx="20" fill="#123B68"/>
+
+  <!-- Tractor cabin -->
+  <path d="M27 49 L34 24 H58 L65 49 Z" fill="#16A34A"/>
+  <path d="M38 29 H54 L59 44 H34 Z" fill="#A5F3FC"/>
+
+  <!-- Tractor body -->
+  <rect x="20" y="49" width="62" height="19" rx="5" fill="#F97316"/>
+  <rect x="65" y="36" width="5" height="17" rx="2" fill="#CBD5E1"/>
+  <rect x="76" y="53" width="9" height="5" rx="2" fill="#FACC15"/>
+
+  <!-- Wheels -->
+  <circle cx="32" cy="70" r="15" fill="#171717"/>
+  <circle cx="32" cy="70" r="7" fill="#D1D5DB"/>
+  <circle cx="73" cy="72" r="10" fill="#171717"/>
+  <circle cx="73" cy="72" r="5" fill="#D1D5DB"/>
+</svg>
