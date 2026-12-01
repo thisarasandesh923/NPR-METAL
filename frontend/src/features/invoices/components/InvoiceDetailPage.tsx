@@ -354,38 +354,76 @@ export function InvoiceDetailPage({
                   {t("noPaymentsYet")}
                 </p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left">
-                    <thead>
-                      <tr className="bg-[#f8fafc]">
-                        <th>{t("receiptNoCol")}</th>
-                        <th>{t("collectedByCol")}</th>
-                        <th>{t("paymentDateCol")}</th>
-                        <th>{t("remarks")}</th>
-                        <th className="text-right">{t("paymentAmountCol")}</th>
-                        {userRole === "OWNER" && <th className="text-right">Owner</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {invoice.payments.map((pay) => (
-                        <tr key={pay.id} className="border-t border-slate-100">
-                          <td className="font-extrabold text-[#124f8c]">
-                            {pay.receiptNumber}
-                          </td>
-                          <td className="font-semibold text-slate-700">
-                            {pay.cashierName}
-                          </td>
-                          <td className="text-slate-500">
-                            {formatColomboDateTime(pay.createdAt)}
-                          </td>
-                          <td className="text-slate-500">
-                            {pay.notes ?? "—"}
-                          </td>
-                          <td className="text-right font-extrabold text-emerald-700">
-                            {formatLkr(pay.amount)}
-                          </td>
-                          {userRole === "OWNER" && (
-                            <td className="text-right">
+                <ul className="divide-y divide-slate-100">
+                  {invoice.payments.map((pay) => {
+                    const hasCashTendered =
+                      pay.cashTendered !== null &&
+                      pay.cashTendered !== undefined &&
+                      pay.cashTendered.trim() !== "";
+                    const hasChangeReturned =
+                      pay.changeReturned !== null &&
+                      pay.changeReturned !== undefined &&
+                      pay.changeReturned.trim() !== "";
+
+                    return (
+                      <li
+                        key={pay.id}
+                        data-testid={`payment-receipt-${pay.receiptNumber}`}
+                        className="p-4 transition-colors hover:bg-slate-50/60 sm:px-5"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                              <span className="text-sm font-extrabold text-[#124f8c]">
+                                {pay.receiptNumber}
+                              </span>
+                              <span className="text-xs font-semibold text-slate-700">
+                                {pay.cashierName}
+                              </span>
+                              <span className="text-xs text-slate-500">
+                                {formatColomboDateTime(pay.createdAt)}
+                              </span>
+                            </div>
+                            {pay.notes && pay.notes.trim() !== "" && (
+                              <p className="break-words text-xs text-slate-500">
+                                {t("remarks")}: {pay.notes}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col gap-2 sm:items-end">
+                            <div className="grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs tabular-nums sm:min-w-[270px]">
+                              <div className="flex items-center justify-between gap-4">
+                                <span className="font-semibold text-slate-600">
+                                  Payment Applied
+                                </span>
+                                <span className="font-extrabold text-emerald-700">
+                                  {formatLkr(pay.amount)}
+                                </span>
+                              </div>
+                              {hasCashTendered && (
+                                <div className="flex items-center justify-between gap-4">
+                                  <span className="text-slate-600">
+                                    Cash Tendered / ලැබුණු මුදල
+                                  </span>
+                                  <span className="font-bold text-[#092547]">
+                                    {formatLkr(pay.cashTendered!)}
+                                  </span>
+                                </div>
+                              )}
+                              {hasChangeReturned && (
+                                <div className="flex items-center justify-between gap-4">
+                                  <span className="text-slate-600">
+                                    Change Returned / ඉතිරි මුදල
+                                  </span>
+                                  <span className="font-bold text-amber-800">
+                                    {formatLkr(pay.changeReturned!)}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            {userRole === "OWNER" && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -394,17 +432,17 @@ export function InvoiceDetailPage({
                                   setReversalReason("");
                                   setReversalError(null);
                                 }}
-                                className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                                className="self-start rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 sm:self-end"
                               >
                                 Reverse Entry
                               </button>
-                            </td>
-                          )}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                            )}
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
 
               {invoice.adjustments && invoice.adjustments.length > 0 && (
