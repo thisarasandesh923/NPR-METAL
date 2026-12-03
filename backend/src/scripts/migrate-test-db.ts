@@ -5,7 +5,7 @@ import { runner } from "node-pg-migrate";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const migrationsDir = path.resolve(__dirname, "../../../database/migrations");
 
-function getVerifiedLocalTestUrl(): string {
+function getVerifiedLocalTestUrl(): { testUrl: string; expectedUser: string } {
   const testUrl = process.env.TEST_DATABASE_URL;
   if (!testUrl) {
     throw new Error(
@@ -19,9 +19,27 @@ function getVerifiedLocalTestUrl(): string {
     );
   }
 
-  const parsed = new URL(testUrl);
+  let parsed: URL;
+  try {
+    parsed = new URL(testUrl);
+  } catch {
+    throw new Error("SAFETY ABORT: TEST_DATABASE_URL is not a valid URL.");
+  }
+
   if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
     throw new Error(`SAFETY ABORT: Unsupported protocol "${parsed.protocol}".`);
+  }
+
+  if (parsed.search !== "" || parsed.searchParams.toString() !== "") {
+    throw new Error(
+      "SAFETY ABORT: Query parameters are not permitted on TEST_DATABASE_URL."
+    );
+  }
+
+  if (parsed.hash !== "") {
+    throw new Error(
+      "SAFETY ABORT: URL fragments are not permitted on TEST_DATABASE_URL."
+    );
   }
 
   if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
@@ -42,19 +60,64 @@ function getVerifiedLocalTestUrl(): string {
     );
   }
 
-  return testUrl;
+  const expectedUser = decodeURIComponent(parsed.username).trim();
+  if (!expectedUser) {
+    throw new Error(
+      "SAFETY ABORT: TEST_DATABASE_URL must specify an expected database user."
+    );
+  }
+  if (
+    expectedUser.toLowerCase() === "npr_app_user" ||
+    expectedUser.toLowerCase().startsWith("npr_app_user.")
+  ) {
+    throw new Error(
+      "SAFETY ABORT: Test migrations cannot run as restricted runtime role npr_app_user."
+    );
+  }
+
+  return { testUrl, expectedUser };
 }
 
 async function main(): Promise<void> {
-  const testUrl = getVerifiedLocalTestUrl();
+  const { testUrl, expectedUser } = getVerifiedLocalTestUrl();
 
-  console.log(`Applying migrations 001-015 to isolated test database: ${testUrl.replace(/:[^:@]+@/, ":***@")}`);
+  console.log(`Applying migrations 001-018 to isolated test database: ${testUrl.replace(/:[^:@]+@/, ":***@")}`);
 
   // Ensure npr_app_user role exists prior to running migrations with RLS policies granting to it
   const { Client } = await import("pg");
   const initClient = new Client({ connectionString: testUrl });
+  if (initClient.port !== 55432) {
+    throw new Error(
+      `SAFETY ABORT: Resolved client port "${initClient.port}" is not isolated test port 55432.`
+    );
+  }
+
   await initClient.connect();
   try {
+    const idRes = await initClient.query<{
+      db: string;
+      usr: string;
+      port: number;
+    }>(
+      "SELECT current_database() AS db, current_user AS usr, inet_server_port() AS port"
+    );
+    const id = idRes.rows[0];
+    if (id?.db !== "npr_test_db") {
+      throw new Error(
+        `SAFETY ABORT: Connected database "${id?.db}" does not match expected "npr_test_db".`
+      );
+    }
+    if (id?.usr !== expectedUser) {
+      throw new Error(
+        `SAFETY ABORT: Connected database user "${id?.usr}" does not match expected "${expectedUser}".`
+      );
+    }
+    if (id?.port !== 5432 && id?.port !== 55432) {
+      throw new Error(
+        `SAFETY ABORT: Connected server port "${id?.port}" is not an expected isolated local test port (5432 inside Docker or 55432).`
+      );
+    }
+
     await initClient.query(`
       DO $$
       BEGIN
@@ -86,7 +149,7 @@ async function main(): Promise<void> {
     verbose: true,
   });
 
-  console.log("Isolated test database migrations 001-015 successfully applied!");
+  console.log("Isolated test database migrations 001-018 successfully applied!");
 }
 
 main().catch((error: unknown) => {

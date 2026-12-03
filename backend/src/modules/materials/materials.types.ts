@@ -134,6 +134,13 @@ export interface MaterialPriceHistoryFilters {
   limit?: number;
 }
 
+export interface CreateMaterialInput {
+  name: string;
+  code: string;
+  tractorPricePerFt3: string | number;
+  tipperPricePerFt3: string | number;
+}
+
 export interface UpdateMaterialPriceInput {
   materialId: number;
   vehicleCategory?: VehicleCategory;
@@ -141,4 +148,48 @@ export interface UpdateMaterialPriceInput {
   reason: string;
   expectedVersion: number;
   isActive?: boolean;
+}
+
+export interface UpdateMaterialStatusInput {
+  materialId: number;
+  isActive: boolean;
+  expectedVersion: number;
+  reason?: string;
+}
+
+export interface MaterialActivityFilters {
+  materialId?: number;
+  action?: string;
+  userId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  limit?: number;
+}
+
+export interface MaterialActivityRow {
+  id: string | number;
+  user_id: string | null;
+  username: string | null;
+  full_name: string | null;
+  role: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  details: Record<string, unknown> | null;
+  ip_address: string | null;
+  created_at: Date;
+}
+
+export interface MaterialActivityDto {
+  id: number;
+  userId: string | null;
+  username: string | null;
+  fullName: string | null;
+  role: string | null;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  details: Record<string, unknown>;
+  ipAddress: string | null;
+  createdAt: string;
 }

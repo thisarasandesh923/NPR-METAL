@@ -676,13 +676,13 @@ describe("Phase 5-6 Operations, Approvals, Price Management, Payroll & Payment R
       if (url.startsWith("/api/invoices")) {
         return jsonResponse(200, { success: true, data: { invoices: [] } });
       }
-      if (url === "/api/materials" || url === "/api/materials?includeInactive=false") {
+      if (url === "/api/materials" || url.startsWith("/api/materials?includeInactive=")) {
         return jsonResponse(200, {
           success: true,
           data: { materials: activeMaterials },
         });
       }
-      if (url.startsWith("/api/materials/price-history")) {
+      if (url.startsWith("/api/materials/price-history") || url.startsWith("/api/materials/activity")) {
         priceHistoryFetchCalled = true;
         return jsonResponse(403, {
           success: false,
@@ -728,9 +728,11 @@ describe("Phase 5-6 Operations, Approvals, Price Management, Payroll & Payment R
     assert.match(pageText, /Current Aggregate Selling Prices/);
     assert.match(pageText, /3\/4 Metal/);
 
-    // Cashiers must NOT access or see the Price Change Audit History
+    // Cashiers must NOT access or see the Price Change Audit History or Material Activity Audit Log
     assert.equal(priceHistoryFetchCalled, false, "Cashier should not request price history endpoint");
     assert.doesNotMatch(pageText, /Price Change Audit History/);
+    assert.doesNotMatch(pageText, /Material Activity & Audit Log/);
+    assert.match(pageText, /\+ Add New Material/);
 
     // Click Update Price
     const updateBtn = Array.from(container.querySelectorAll("button")).find((b) =>
@@ -849,6 +851,33 @@ describe("Phase 5-6 Operations, Approvals, Price Management, Payroll & Payment R
         return jsonResponse(200, {
           success: true,
           data: { history: historyRecords },
+        });
+      }
+      if (url.startsWith("/api/materials/activity")) {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            activity: [
+              {
+                id: 501,
+                userId: "c-uuid-1",
+                username: "cashier_nimal",
+                fullName: "Nimal Jayawardena",
+                role: "CASHIER",
+                action: "CREATE_MATERIAL",
+                entityType: "MATERIAL",
+                entityId: "1",
+                details: {
+                  materialCode: "3/4",
+                  materialName: "3/4 Metal",
+                  tractorPricePerFt3: "250.00",
+                  tipperPricePerFt3: "240.00",
+                },
+                ipAddress: "127.0.0.1",
+                createdAt: "2026-11-15T10:30:00Z",
+              },
+            ],
+          },
         });
       }
       return jsonResponse(404, { success: false, error: { code: "NOT_FOUND", message: "Not found" } });

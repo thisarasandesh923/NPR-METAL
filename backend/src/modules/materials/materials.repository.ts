@@ -1,5 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import type {
+  MaterialActivityFilters,
+  MaterialActivityRow,
   MaterialPriceHistoryFilters,
   MaterialPriceHistoryRow,
   MaterialRow,
@@ -223,16 +225,45 @@ export async function updateMaterialVehiclePriceRow(
   return res.rows[0] ?? null;
 }
 
-export async function setMaterialActiveStatus(
+export async function findMaterialByCodeInsensitive(
   client: PoolClient,
-  materialId: number,
-  isActive: boolean
+  code: string
 ): Promise<MaterialRow | null> {
   const res = await client.query<MaterialRow>(
-    `UPDATE public.materials
-     SET is_active = $1,
-         version = version + 1
-     WHERE id = $2
+    `SELECT
+       id,
+       code,
+       name,
+       unit,
+       current_unit_price::text AS current_unit_price,
+       is_active,
+       version,
+       updated_at
+     FROM public.materials
+     WHERE UPPER(TRIM(code)) = UPPER(TRIM($1))
+     LIMIT 1`,
+    [code]
+  );
+  return res.rows[0] ?? null;
+}
+
+export async function insertMaterialRow(
+  client: PoolClient,
+  params: {
+    code: string;
+    name: string;
+    isActive?: boolean;
+  }
+): Promise<MaterialRow> {
+  const res = await client.query<MaterialRow>(
+    `INSERT INTO public.materials (
+       code,
+       name,
+       unit,
+       current_unit_price,
+       is_active,
+       version
+     ) VALUES ($1, $2, 'm³', 0.00, $3, 1)
      RETURNING
        id,
        code,
@@ -242,7 +273,66 @@ export async function setMaterialActiveStatus(
        is_active,
        version,
        updated_at`,
-    [isActive, materialId]
+    [params.code, params.name, params.isActive ?? true]
+  );
+  return res.rows[0];
+}
+
+export async function insertMaterialVehiclePriceRow(
+  client: PoolClient,
+  params: {
+    materialId: number;
+    vehicleCategory: VehicleCategory;
+    pricePerFt3: string;
+  }
+): Promise<MaterialVehiclePriceRow> {
+  const res = await client.query<MaterialVehiclePriceRow>(
+    `INSERT INTO public.material_vehicle_prices (
+       material_id,
+       vehicle_category,
+       price_per_ft3,
+       version
+     ) VALUES ($1, $2, $3, 1)
+     RETURNING
+       id,
+       material_id,
+       vehicle_category,
+       price_per_ft3::text AS price_per_ft3,
+       version,
+       created_at,
+       updated_at`,
+    [params.materialId, params.vehicleCategory, params.pricePerFt3]
+  );
+  return res.rows[0];
+}
+
+export async function setMaterialActiveStatus(
+  client: PoolClient,
+  materialId: number,
+  isActive: boolean,
+  expectedVersion?: number
+): Promise<MaterialRow | null> {
+  const hasExpectedVersion = typeof expectedVersion === "number";
+  const params: unknown[] = hasExpectedVersion
+    ? [isActive, materialId, expectedVersion]
+    : [isActive, materialId];
+  const versionClause = hasExpectedVersion ? " AND version = $3" : "";
+
+  const res = await client.query<MaterialRow>(
+    `UPDATE public.materials
+     SET is_active = $1,
+         version = version + 1
+     WHERE id = $2${versionClause}
+     RETURNING
+       id,
+       code,
+       name,
+       unit,
+       current_unit_price::text AS current_unit_price,
+       is_active,
+       version,
+       updated_at`,
+    params
   );
   return res.rows[0] ?? null;
 }
@@ -458,6 +548,86 @@ export async function listMaterialVehiclePriceHistory(
      JOIN public.users u ON u.id = mvph.changed_by_user_id
      ${whereSql}
      ORDER BY mvph.created_at DESC, mvph.id DESC
+     LIMIT $${params.length}`,
+    params
+  );
+  return res.rows;
+}
+
+export async function listMaterialAuditActivity(
+  client: DbClient,
+  filters?: MaterialActivityFilters,
+  limit = 100
+): Promise<MaterialActivityRow[]> {
+  const normFilters: MaterialActivityFilters = filters ?? {};
+  const params: unknown[] = [];
+  const whereClauses: string[] = [
+    `al.entity_type IN ('MATERIAL', 'MATERIAL_VEHICLE_PRICE')`,
+  ];
+
+  if (normFilters.materialId !== undefined) {
+    params.push(String(normFilters.materialId));
+    whereClauses.push(
+      `split_part(COALESCE(al.entity_id, ''), '-', 1) = $${params.length}`
+    );
+  }
+
+  if (normFilters.action !== undefined && normFilters.action.trim() !== "") {
+    params.push(normFilters.action.trim().toUpperCase());
+    whereClauses.push(`al.action = $${params.length}`);
+  }
+
+  if (normFilters.userId !== undefined && normFilters.userId.trim() !== "") {
+    const searchVal = normFilters.userId.trim();
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        searchVal
+      );
+    if (isUuid) {
+      params.push(searchVal);
+      whereClauses.push(`al.user_id = $${params.length}`);
+    } else {
+      params.push(`%${searchVal}%`);
+      whereClauses.push(
+        `(u.username ILIKE $${params.length} OR u.full_name ILIKE $${params.length} OR COALESCE(al.details->>'actorUsername', '') ILIKE $${params.length})`
+      );
+    }
+  }
+
+  if (normFilters.dateFrom !== undefined && normFilters.dateFrom.trim() !== "") {
+    params.push(normFilters.dateFrom.trim());
+    whereClauses.push(
+      `al.created_at >= ($${params.length}::date AT TIME ZONE 'Asia/Colombo')`
+    );
+  }
+
+  if (normFilters.dateTo !== undefined && normFilters.dateTo.trim() !== "") {
+    params.push(normFilters.dateTo.trim());
+    whereClauses.push(
+      `al.created_at < (($${params.length}::date + INTERVAL '1 day') AT TIME ZONE 'Asia/Colombo')`
+    );
+  }
+
+  const maxLimit = Math.min(Math.max(normFilters.limit ?? limit ?? 100, 1), 200);
+  params.push(maxLimit);
+
+  const res = await client.query<MaterialActivityRow>(
+    `SELECT
+       al.id,
+       al.user_id,
+       u.username,
+       u.full_name,
+       u.role,
+       al.action,
+       al.entity_type,
+       al.entity_id,
+       al.details,
+       al.ip_address::text AS ip_address,
+       al.created_at
+     FROM public.audit_logs al
+     LEFT JOIN public.users u ON u.id = al.user_id
+     WHERE ${whereClauses.join(" AND ")}
+     ORDER BY al.created_at DESC, al.id DESC
      LIMIT $${params.length}`,
     params
   );

@@ -2,27 +2,57 @@ import { useCallback, useEffect, useState } from "react";
 import { fetchMaterials } from "../../api/billing.ts";
 import { ApiError } from "../../api/client.ts";
 import {
+  fetchMaterialActivity,
   fetchMaterialPriceHistory,
   updateMaterialPrice,
+  updateMaterialStatus,
   type FetchPriceHistoryParams,
 } from "../../api/operations.ts";
 import { Icon } from "../../components/ui/Icon.tsx";
 import { useAuth } from "../../context/AuthContext.tsx";
 import type { MaterialCatalogItem, VehicleCategory } from "../../types/billing.ts";
-import type { MaterialPriceHistoryRecord } from "../../types/operations.ts";
+import type {
+  MaterialActivityRecord,
+  MaterialPriceHistoryRecord,
+} from "../../types/operations.ts";
 import { formatColomboDateTime, formatLkr } from "../../utils/formatters.ts";
+import { AddMaterialModal } from "./AddMaterialModal.tsx";
 
 interface EditingTarget {
   material: MaterialCatalogItem;
   vehicleCategory: VehicleCategory;
 }
 
+interface StatusTarget {
+  material: MaterialCatalogItem;
+  nextIsActive: boolean;
+}
+
+function formatActivityActionLabel(action: string): { label: string; badgeClass: string } {
+  switch (action) {
+    case "CREATE_MATERIAL":
+      return { label: "Material Created", badgeClass: "bg-emerald-100 text-emerald-800" };
+    case "ACTIVATE_MATERIAL":
+      return { label: "Material Activated", badgeClass: "bg-sky-100 text-sky-800" };
+    case "DEACTIVATE_MATERIAL":
+      return { label: "Material Deactivated", badgeClass: "bg-amber-100 text-amber-800" };
+    case "UPDATE_MATERIAL_VEHICLE_PRICE":
+      return { label: "Vehicle Price Updated", badgeClass: "bg-indigo-100 text-indigo-800" };
+    case "UPDATE_MATERIAL_PRICE":
+      return { label: "Base Price Updated", badgeClass: "bg-indigo-100 text-indigo-800" };
+    default:
+      return { label: action, badgeClass: "bg-slate-100 text-slate-700" };
+  }
+}
+
 export function MaterialPricesPage() {
   const { user } = useAuth();
   const isOwner = user?.role === "OWNER";
+  const canManageMaterials = user?.role === "OWNER" || user?.role === "CASHIER";
 
   const [materials, setMaterials] = useState<MaterialCatalogItem[]>([]);
   const [history, setHistory] = useState<MaterialPriceHistoryRecord[]>([]);
+  const [activity, setActivity] = useState<MaterialActivityRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +66,11 @@ export function MaterialPricesPage() {
   const [dateTo, setDateTo] = useState("");
 
   const [editing, setEditing] = useState<EditingTarget | null>(null);
+  const [statusTarget, setStatusTarget] = useState<StatusTarget | null>(null);
+  const [statusReason, setStatusReason] = useState("");
+  const [savingStatus, setSavingStatus] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
   const [newPrice, setNewPrice] = useState("");
   const [reason, setReason] = useState("");
   const [activateOnSave, setActivateOnSave] = useState(true);
@@ -48,16 +83,24 @@ export function MaterialPricesPage() {
       setError(null);
       try {
         if (isOwner) {
-          const [mats, hist] = await Promise.all([
+          const [mats, hist, act] = await Promise.all([
             fetchMaterials(true),
             fetchMaterialPriceHistory(historyFilters ?? { vehicleCategory: "ALL" }),
+            fetchMaterialActivity({
+              materialId: historyFilters?.materialId,
+              userId: historyFilters?.userId ?? historyFilters?.cashierId,
+              dateFrom: historyFilters?.dateFrom,
+              dateTo: historyFilters?.dateTo,
+            }).catch(() => [] as MaterialActivityRecord[]),
           ]);
           setMaterials(mats);
           setHistory(hist);
+          setActivity(act);
         } else {
-          const mats = await fetchMaterials(false);
+          const mats = await fetchMaterials(true);
           setMaterials(mats);
           setHistory([]);
+          setActivity([]);
         }
       } catch (err) {
         setError(
@@ -77,7 +120,7 @@ export function MaterialPricesPage() {
   }, [fetchAll]);
 
   function openEditModal(item: MaterialCatalogItem, category: VehicleCategory = "TRACTOR") {
-    if (!isOwner && !item.isActive) {
+    if (!canManageMaterials && !item.isActive) {
       return;
     }
     const currentPrice =
@@ -91,6 +134,54 @@ export function MaterialPricesPage() {
         : `Initial price configuration & activation for aggregate catalogue (${category})`
     );
     setModalError(null);
+  }
+
+  function openStatusModal(item: MaterialCatalogItem, nextIsActive: boolean) {
+    setStatusTarget({ material: item, nextIsActive });
+    setStatusReason("");
+    setStatusError(null);
+  }
+
+  async function handleConfirmStatus(e: React.FormEvent) {
+    e.preventDefault();
+    if (!statusTarget) return;
+
+    const trimmedReason = statusReason.trim();
+    if (trimmedReason.length > 0 && trimmedReason.length < 5) {
+      setStatusError("If provided, reason must be at least 5 characters.");
+      return;
+    }
+
+    setSavingStatus(true);
+    setStatusError(null);
+    try {
+      const updated = await updateMaterialStatus(statusTarget.material.id, {
+        isActive: statusTarget.nextIsActive,
+        expectedVersion: statusTarget.material.version ?? 1,
+        ...(trimmedReason ? { reason: trimmedReason } : {}),
+      });
+      setNotice(
+        updated.isActive
+          ? `Activated "${updated.name}" (${updated.code}) for billing.`
+          : `Deactivated "${updated.name}" (${updated.code}). Historical invoices remain unchanged.`
+      );
+      setStatusTarget(null);
+      await fetchAll({
+        materialId: selectedMaterialId ? Number(selectedMaterialId) : undefined,
+        vehicleCategory: (selectedVehicleCategory as VehicleCategory | "ALL") || "ALL",
+        cashierId: cashierQuery.trim() || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+      });
+    } catch (err) {
+      setStatusError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to update material status."
+      );
+    } finally {
+      setSavingStatus(false);
+    }
   }
 
   async function handleSave(e: React.FormEvent) {
@@ -115,7 +206,7 @@ export function MaterialPricesPage() {
         newPrice: newPrice.trim(),
         reason: reason.trim(),
         expectedVersion,
-        isActive: isOwner && !editing.material.isActive ? activateOnSave : undefined,
+        isActive: canManageMaterials && !editing.material.isActive ? activateOnSave : undefined,
       });
       const catLabel = editing.vehicleCategory === "TRACTOR" ? "Tractor" : "Tipper";
       setNotice(
@@ -144,14 +235,23 @@ export function MaterialPricesPage() {
     setHistoryLoading(true);
     setError(null);
     try {
-      const hist = await fetchMaterialPriceHistory({
-        materialId: selectedMaterialId ? Number(selectedMaterialId) : undefined,
-        vehicleCategory: (selectedVehicleCategory as VehicleCategory | "ALL") || "ALL",
-        cashierId: cashierQuery.trim() || undefined,
-        dateFrom: dateFrom || undefined,
-        dateTo: dateTo || undefined,
-      });
+      const [hist, act] = await Promise.all([
+        fetchMaterialPriceHistory({
+          materialId: selectedMaterialId ? Number(selectedMaterialId) : undefined,
+          vehicleCategory: (selectedVehicleCategory as VehicleCategory | "ALL") || "ALL",
+          cashierId: cashierQuery.trim() || undefined,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
+        }),
+        fetchMaterialActivity({
+          materialId: selectedMaterialId ? Number(selectedMaterialId) : undefined,
+          userId: cashierQuery.trim() || undefined,
+          dateFrom: dateFrom || undefined,
+          dateTo: dateTo || undefined,
+        }).catch(() => [] as MaterialActivityRecord[]),
+      ]);
       setHistory(hist);
+      setActivity(act);
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -173,8 +273,12 @@ export function MaterialPricesPage() {
     setHistoryLoading(true);
     setError(null);
     try {
-      const hist = await fetchMaterialPriceHistory({ vehicleCategory: "ALL" });
+      const [hist, act] = await Promise.all([
+        fetchMaterialPriceHistory({ vehicleCategory: "ALL" }),
+        fetchMaterialActivity().catch(() => [] as MaterialActivityRecord[]),
+      ]);
       setHistory(hist);
+      setActivity(act);
     } catch (err) {
       setError(
         err instanceof ApiError
@@ -198,23 +302,34 @@ export function MaterialPricesPage() {
           </h1>
           <p className="mt-1 text-sm text-slate-500">
             {isOwner
-              ? "Update selling prices per cubic foot (ft³). Issued invoices retain their historical price snapshots permanently."
-              : "Update current aggregate selling prices per cubic foot (ft³). All changes take effect immediately and are recorded in the Owner audit log."}
+              ? "Add materials, update Tractor and Tipper selling prices per cubic foot (ft³), and manage catalog status. Issued invoices retain their historical price snapshots permanently."
+              : "Add materials, update Tractor and Tipper selling prices per cubic foot (ft³), and activate or deactivate materials. All changes take effect immediately and are recorded in the Owner audit log."}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void fetchAll({
-            materialId: selectedMaterialId ? Number(selectedMaterialId) : undefined,
-            vehicleCategory: (selectedVehicleCategory as VehicleCategory | "ALL") || "ALL",
-            cashierId: cashierQuery.trim() || undefined,
-            dateFrom: dateFrom || undefined,
-            dateTo: dateTo || undefined,
-          })}
-          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-[#092547] hover:bg-slate-50"
-        >
-          Refresh Prices
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          {canManageMaterials && (
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-[#f58220] px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-[#df7318]"
+            >
+              + Add New Material
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void fetchAll({
+              materialId: selectedMaterialId ? Number(selectedMaterialId) : undefined,
+              vehicleCategory: (selectedVehicleCategory as VehicleCategory | "ALL") || "ALL",
+              cashierId: cashierQuery.trim() || undefined,
+              dateFrom: dateFrom || undefined,
+              dateTo: dateTo || undefined,
+            })}
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-[#092547] hover:bg-slate-50"
+          >
+            Refresh Prices
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -302,7 +417,7 @@ export function MaterialPricesPage() {
                     </td>
                     <td className="px-6 py-4 text-right">
                       {m.isActive ? (
-                        <div className="flex items-center justify-end gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
                           <button
                             type="button"
                             onClick={() => openEditModal(m, "TRACTOR")}
@@ -319,9 +434,27 @@ export function MaterialPricesPage() {
                           >
                             Update Price (Tipper)
                           </button>
+                          {canManageMaterials && (
+                            <button
+                              type="button"
+                              onClick={() => openStatusModal(m, false)}
+                              className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                              aria-label={`Deactivate ${m.name}`}
+                            >
+                              Deactivate
+                            </button>
+                          )}
                         </div>
-                      ) : isOwner ? (
-                        <div className="flex items-center justify-end gap-2">
+                      ) : canManageMaterials ? (
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openStatusModal(m, true)}
+                            className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100"
+                            aria-label={`Activate ${m.name}`}
+                          >
+                            Activate
+                          </button>
                           <button
                             type="button"
                             onClick={() => openEditModal(m, "TRACTOR")}
@@ -331,7 +464,7 @@ export function MaterialPricesPage() {
                           </button>
                         </div>
                       ) : (
-                        <span className="text-xs text-slate-400">Owner Activation Required</span>
+                        <span className="text-xs text-slate-400">Read Only</span>
                       )}
                     </td>
                   </tr>
@@ -550,6 +683,159 @@ export function MaterialPricesPage() {
         </section>
       )}
 
+      {/* Owner-Only Material Activity Audit Log */}
+      {isOwner && (
+        <section className="mt-8 rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-100 px-6 py-4">
+            <h2 className="text-base font-extrabold text-[#092547]">
+              Material Activity & Audit Log
+            </h2>
+            <p className="text-xs text-slate-500">
+              Complete Owner-only audit trail covering material creation, Tractor & Tipper price updates, and activation/deactivation events.
+            </p>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-6 py-3">Timestamp</th>
+                  <th className="px-6 py-3">Action</th>
+                  <th className="px-6 py-3">Material</th>
+                  <th className="px-6 py-3">Performed By</th>
+                  <th className="px-6 py-3">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {activity.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-6 py-8 text-center text-slate-400">
+                      No material activity audit events recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  activity.map((item) => {
+                    const badge = formatActivityActionLabel(item.action);
+                    const d = item.details ?? {};
+                    const matName =
+                      (typeof d.materialName === "string" && d.materialName) ||
+                      (typeof d.name === "string" && d.name) ||
+                      `Material #${item.entityId ?? ""}`;
+                    const matCode =
+                      (typeof d.materialCode === "string" && d.materialCode) ||
+                      (typeof d.code === "string" && d.code) ||
+                      "";
+
+                    let detailSummary =
+                      typeof d.reason === "string" ? d.reason : "";
+                    if (item.action === "CREATE_MATERIAL") {
+                      const tr =
+                        typeof d.tractorPricePerFt3 === "string"
+                          ? formatLkr(d.tractorPricePerFt3)
+                          : "—";
+                      const tp =
+                        typeof d.tipperPricePerFt3 === "string"
+                          ? formatLkr(d.tipperPricePerFt3)
+                          : "—";
+                      detailSummary = `Registered active material · Tractor: ${tr}/ft³ · Tipper: ${tp}/ft³`;
+                    } else if (
+                      item.action === "ACTIVATE_MATERIAL" ||
+                      item.action === "DEACTIVATE_MATERIAL"
+                    ) {
+                      const transition =
+                        item.action === "ACTIVATE_MATERIAL"
+                          ? "Inactive → Active"
+                          : "Active → Inactive";
+                      detailSummary = detailSummary
+                        ? `${transition} (${detailSummary})`
+                        : transition;
+                    } else if (item.action === "UPDATE_MATERIAL_VEHICLE_PRICE") {
+                      const cat =
+                        d.vehicleCategory === "TRACTOR"
+                          ? "Tractor"
+                          : d.vehicleCategory === "TIPPER"
+                          ? "Tipper"
+                          : "";
+                      const oldP =
+                        typeof d.oldPrice === "string"
+                          ? formatLkr(d.oldPrice)
+                          : "Not Set";
+                      const newP =
+                        typeof d.newPrice === "string"
+                          ? formatLkr(d.newPrice)
+                          : "—";
+                      detailSummary = `${cat ? `${cat}: ` : ""}${oldP} → ${newP}${detailSummary ? ` · ${detailSummary}` : ""}`;
+                    }
+
+                    return (
+                      <tr key={item.id}>
+                        <td className="px-6 py-3.5 text-xs text-slate-600">
+                          {formatColomboDateTime(item.createdAt)}
+                        </td>
+                        <td className="px-6 py-3.5">
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${badge.badgeClass}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </td>
+                        <td className="px-6 py-3.5 font-bold text-[#092547]">
+                          {matName}
+                          {matCode ? (
+                            <span className="ml-1.5 font-mono text-xs text-slate-500">
+                              ({matCode})
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="px-6 py-3.5 text-slate-700">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-[#092547]">
+                              {item.username ?? item.fullName ?? "System"}
+                            </span>
+                            {item.role && (
+                              <span
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  item.role === "OWNER"
+                                    ? "bg-purple-100 text-purple-800"
+                                    : "bg-blue-100 text-blue-800"
+                                }`}
+                              >
+                                {item.role}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-6 py-3.5 text-xs text-slate-600">
+                          {detailSummary || "—"}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {canManageMaterials && showAddModal && (
+        <AddMaterialModal
+          onClose={() => setShowAddModal(false)}
+          onSuccess={async (created) => {
+            setShowAddModal(false);
+            setNotice(
+              `Added new material "${created.name}" (${created.code}) with Tractor (${created.tractorPricePerFt3 ? formatLkr(created.tractorPricePerFt3) : "—"}) and Tipper (${created.tipperPricePerFt3 ? formatLkr(created.tipperPricePerFt3) : "—"}) prices per ft³. Available immediately for billing.`
+            );
+            await fetchAll({
+              materialId: selectedMaterialId ? Number(selectedMaterialId) : undefined,
+              vehicleCategory: (selectedVehicleCategory as VehicleCategory | "ALL") || "ALL",
+              cashierId: cashierQuery.trim() || undefined,
+              dateFrom: dateFrom || undefined,
+              dateTo: dateTo || undefined,
+            });
+          }}
+        />
+      )}
+
       {editing && (
         <div
           role="dialog"
@@ -680,7 +966,7 @@ export function MaterialPricesPage() {
                 />
               </div>
 
-              {isOwner && !editing.material.isActive && (
+              {canManageMaterials && !editing.material.isActive && (
                 <div className="flex items-center gap-2 pt-1">
                   <input
                     id="activate-checkbox"
@@ -714,6 +1000,98 @@ export function MaterialPricesPage() {
                   : editing.material.isActive
                   ? "Save Price Update"
                   : "Activate & Save Price"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {statusTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${statusTarget.nextIsActive ? "Activate" : "Deactivate"} Material`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#092547]/55 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleConfirmStatus}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-[#092547]">
+                {statusTarget.nextIsActive
+                  ? `Activate Material — ${statusTarget.material.name}`
+                  : `Deactivate Material — ${statusTarget.material.name}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setStatusTarget(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+                aria-label="Close status modal"
+              >
+                <Icon name="close" className="h-5 w-5" />
+              </button>
+            </div>
+
+            <p className="mb-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+              {statusTarget.nextIsActive
+                ? "Activating makes this material selectable on new invoices immediately."
+                : "Soft deactivation removes this material from new invoice selection while preserving all historical invoices, payments, and audit logs."}
+            </p>
+
+            {statusError && (
+              <div
+                role="alert"
+                className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700"
+              >
+                {statusError}
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="status-reason"
+                className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+              >
+                Reason (Optional)
+              </label>
+              <textarea
+                id="status-reason"
+                rows={2}
+                placeholder={
+                  statusTarget.nextIsActive
+                    ? "e.g., Crusher stock replenished"
+                    : "e.g., Seasonal quarry aggregate unavailable"
+                }
+                value={statusReason}
+                onChange={(e) => setStatusReason(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-[#092547]"
+              />
+            </div>
+
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setStatusTarget(null)}
+                disabled={savingStatus}
+                className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingStatus}
+                className={`rounded-xl px-5 py-2.5 text-xs font-bold text-white disabled:opacity-60 ${
+                  statusTarget.nextIsActive
+                    ? "bg-emerald-600 hover:bg-emerald-700"
+                    : "bg-amber-600 hover:bg-amber-700"
+                }`}
+              >
+                {savingStatus
+                  ? "Saving..."
+                  : statusTarget.nextIsActive
+                  ? "Confirm Activate"
+                  : "Confirm Deactivate"}
               </button>
             </div>
           </form>

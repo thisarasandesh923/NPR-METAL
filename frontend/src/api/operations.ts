@@ -14,6 +14,7 @@ import type {
   GeneralExportType,
   MachineRecord,
   MachineWorkLogRecord,
+  MaterialActivityRecord,
   MaterialPriceHistoryRecord,
   OperationalApprovalHistoryItem,
   OperationalApprovalStatus,
@@ -36,6 +37,19 @@ import type {
 } from "../types/operations.ts";
 
 // --- Material Prices ---
+export async function createMaterial(body: {
+  name: string;
+  code: string;
+  tractorPricePerFt3: string;
+  tipperPricePerFt3: string;
+}): Promise<MaterialCatalogItem> {
+  const data = await apiRequest<{ material: MaterialCatalogItem }>(
+    "/api/materials",
+    { method: "POST", body }
+  );
+  return data.material;
+}
+
 export async function updateMaterialPrice(
   materialId: number,
   body: {
@@ -112,6 +126,56 @@ export async function fetchMaterialPriceHistory(
     oldVersion: r.oldVersion ?? r.old_version ?? null,
     newVersion: r.newVersion ?? r.new_version ?? undefined,
   }));
+}
+
+export async function updateMaterialStatus(
+  materialId: number,
+  body: {
+    isActive: boolean;
+    expectedVersion: number;
+    reason?: string;
+  }
+): Promise<MaterialCatalogItem> {
+  const data = await apiRequest<{ material: MaterialCatalogItem }>(
+    `/api/materials/${materialId}/status`,
+    { method: "PATCH", body }
+  );
+  return data.material;
+}
+
+export interface FetchMaterialActivityParams {
+  materialId?: number;
+  action?: string;
+  userId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+export async function fetchMaterialActivity(
+  params?: FetchMaterialActivityParams
+): Promise<MaterialActivityRecord[]> {
+  const searchParams = new URLSearchParams();
+  if (params?.materialId !== undefined) {
+    searchParams.set("materialId", String(params.materialId));
+  }
+  if (params?.action) {
+    searchParams.set("action", params.action);
+  }
+  if (params?.userId) {
+    searchParams.set("userId", params.userId);
+  }
+  if (params?.dateFrom) {
+    searchParams.set("dateFrom", params.dateFrom);
+  }
+  if (params?.dateTo) {
+    searchParams.set("dateTo", params.dateTo);
+  }
+
+  const qs = searchParams.toString() ? `?${searchParams.toString()}` : "";
+  const data = await apiRequest<{ activity: MaterialActivityRecord[] }>(
+    `/api/materials/activity${qs}`
+  );
+  return Array.isArray(data?.activity) ? data.activity : [];
 }
 
 // --- Workers & Attendance ---

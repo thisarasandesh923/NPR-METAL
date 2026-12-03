@@ -1390,15 +1390,31 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
         /permission denied for table invoices/i
       );
 
-      // 5. Trigger rejects CASHIER ID attempting owner-only actions
+      // 5. Active CASHIER is permitted in material_price_history (Migration 010/011),
+      // while non-existent/tampered user IDs and UPDATE/DELETE mutations remain blocked
+      const cashierHistIns = await appUserPool!.query<{ id: string }>(
+        `INSERT INTO material_price_history (material_id, old_price, new_price, changed_by_user_id, reason)
+         VALUES ($1, 10000.00, 10500.00, $2, 'Authorized cashier price adjustment test')
+         RETURNING id`,
+        [mat34Id, cashier1Id]
+      );
+      assert.ok(cashierHistIns.rows[0]?.id);
+      await assert.rejects(
+        () =>
+          appUserPool!.query(
+            "DELETE FROM material_price_history WHERE id = $1",
+            [cashierHistIns.rows[0].id]
+          ),
+        /permission denied for table material_price_history|strictly append-only/i
+      );
       await assert.rejects(
         () =>
           appUserPool!.query(
             `INSERT INTO material_price_history (material_id, old_price, new_price, changed_by_user_id, reason)
-             VALUES ($1, 10000.00, 12000.00, $2, 'Unauthorized cashier price change attempt')`,
-            [mat34Id, cashier1Id]
+             VALUES ($1, 10000.00, 12000.00, $2, 'Tampered unknown authorizer test')`,
+            [mat34Id, randomUUID()]
           ),
-        /Only active OWNER accounts are permitted/i
+        /row-level security policy|Only active OWNER or CASHIER accounts are permitted/i
       );
 
       // Verify runtime role cannot mutate column outside GRANT (e.g. customer_name_snapshot on invoices)

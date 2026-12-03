@@ -27,6 +27,20 @@ export interface MaterialPriceHistoryRecord {
   newVersion?: number;
 }
 
+export interface MaterialActivityRecord {
+  id: number;
+  userId: string | null;
+  username: string | null;
+  fullName: string | null;
+  role: string | null;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  details: Record<string, unknown>;
+  ipAddress: string | null;
+  createdAt: string;
+}
+
 export interface WorkerRecord {
   id: number;
   workerCode: string;

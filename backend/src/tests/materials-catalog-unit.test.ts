@@ -283,9 +283,12 @@ describe("Cashier & Owner Material Price Management Permissions — Unit Tests",
     assert.ok(executedQueries.some((q) => q.sql === "COMMIT"));
   });
 
-  it("blocks Cashier from passing isActive (activation remains Owner-only)", async () => {
+  it("permits Cashier to activate or deactivate materials with audit logging", async () => {
+    const executedQueries: Array<{ sql: string; params: unknown[] }> = [];
+
     const mockClient = {
-      query: async (sqlText: string) => {
+      query: async (sqlText: string, params?: unknown[]) => {
+        executedQueries.push({ sql: sqlText, params: params ?? [] });
         if (sqlText.includes("FOR UPDATE")) {
           return {
             rows: [
@@ -302,60 +305,17 @@ describe("Cashier & Owner Material Price Management Permissions — Unit Tests",
             ],
           };
         }
-        return { rows: [] };
-      },
-      release: () => {},
-    };
-
-    const mockPool = {
-      connect: async () => mockClient,
-    } as any;
-
-    const service = new MaterialsService(mockPool);
-
-    await assert.rejects(
-      async () => {
-        await service.updatePrice(
-          {
-            materialId: 1,
-            newPrice: "5200.00",
-            reason: "Attempting to change active status as cashier",
-            expectedVersion: 1,
-            isActive: false,
-          },
-          {
-            userId: "cashier-uuid-1",
-            username: "cashier_sarath",
-            role: "CASHIER",
-            ipAddress: "192.168.1.50",
-          }
-        );
-      },
-      (err: any) => {
-        assert.ok(err instanceof ValidationError);
-        assert.match(
-          err.message,
-          /Only Owner accounts are permitted to activate or deactivate materials/
-        );
-        return true;
-      }
-    );
-  });
-
-  it("blocks Cashier from updating inactive materials", async () => {
-    const mockClient = {
-      query: async (sqlText: string) => {
-        if (sqlText.includes("FOR UPDATE")) {
+        if (sqlText.includes("UPDATE public.materials")) {
           return {
             rows: [
               {
-                id: 6,
-                code: "2X2",
-                name: "2×2",
+                id: 1,
+                code: "3/4",
+                name: "3/4 Metal",
                 unit: "m³",
-                current_unit_price: "0.00",
+                current_unit_price: "5200.00",
                 is_active: false,
-                version: 1,
+                version: 2,
                 updated_at: new Date(),
               },
             ],
@@ -372,32 +332,101 @@ describe("Cashier & Owner Material Price Management Permissions — Unit Tests",
 
     const service = new MaterialsService(mockPool);
 
-    await assert.rejects(
-      async () => {
-        await service.updatePrice(
-          {
-            materialId: 6,
-            newPrice: "6000.00",
-            reason: "Cashier attempting to configure unactivated material",
-            expectedVersion: 1,
-          },
-          {
-            userId: "cashier-uuid-1",
-            username: "cashier_sarath",
-            role: "CASHIER",
-            ipAddress: "192.168.1.50",
-          }
-        );
+    const updated = await service.updatePrice(
+      {
+        materialId: 1,
+        newPrice: "5200.00",
+        reason: "Cashier updating price and pausing material stock",
+        expectedVersion: 1,
+        isActive: false,
       },
-      (err: any) => {
-        assert.ok(err instanceof ValidationError);
-        assert.match(
-          err.message,
-          /Cashiers can only update prices for active materials/
-        );
-        return true;
+      {
+        userId: "cashier-uuid-1",
+        username: "cashier_sarath",
+        role: "CASHIER",
+        ipAddress: "192.168.1.50",
       }
     );
+
+    assert.equal(updated.isActive, false);
+    assert.equal(updated.currentUnitPrice, "5200.00");
+    assert.ok(
+      executedQueries.some(
+        (q) =>
+          q.sql.includes("INSERT INTO public.audit_logs") &&
+          JSON.stringify(q.params).includes("cashier_sarath") &&
+          JSON.stringify(q.params).includes("CASHIER")
+      )
+    );
+  });
+
+  it("permits Cashier to configure price and activate inactive materials", async () => {
+    const executedQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const mockClient = {
+      query: async (sqlText: string, params?: unknown[]) => {
+        executedQueries.push({ sql: sqlText, params: params ?? [] });
+        if (sqlText.includes("FOR UPDATE")) {
+          return {
+            rows: [
+              {
+                id: 6,
+                code: "2X2",
+                name: "2×2",
+                unit: "m³",
+                current_unit_price: "0.00",
+                is_active: false,
+                version: 1,
+                updated_at: new Date(),
+              },
+            ],
+          };
+        }
+        if (sqlText.includes("UPDATE public.materials")) {
+          return {
+            rows: [
+              {
+                id: 6,
+                code: "2X2",
+                name: "2×2",
+                unit: "m³",
+                current_unit_price: "6000.00",
+                is_active: true,
+                version: 2,
+                updated_at: new Date(),
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+      release: () => {},
+    };
+
+    const mockPool = {
+      connect: async () => mockClient,
+    } as any;
+
+    const service = new MaterialsService(mockPool);
+
+    const updated = await service.updatePrice(
+      {
+        materialId: 6,
+        newPrice: "6000.00",
+        reason: "Cashier configuring inactive aggregate for billing",
+        expectedVersion: 1,
+        isActive: true,
+      },
+      {
+        userId: "cashier-uuid-1",
+        username: "cashier_sarath",
+        role: "CASHIER",
+        ipAddress: "192.168.1.50",
+      }
+    );
+
+    assert.equal(updated.isActive, true);
+    assert.equal(updated.currentUnitPrice, "6000.00");
+    assert.ok(executedQueries.some((q) => q.sql === "COMMIT"));
   });
 
   it("rejects price updates with version conflicts (optimistic concurrency)", async () => {

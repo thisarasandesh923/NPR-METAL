@@ -143,8 +143,8 @@ describe("Phase 2B3B / 2C — PostgreSQL 17 Supabase Security Hardening, RLS & R
           );
         }
 
-        // Sequence access denied (including migration sequence pgmigrations_id_seq)
-        for (const seqObj of ["invoice_number_seq", "pgmigrations_id_seq"]) {
+        // Sequence access denied (including materials_id_seq and pgmigrations_id_seq)
+        for (const seqObj of ["invoice_number_seq", "materials_id_seq", "pgmigrations_id_seq"]) {
           await assert.rejects(
             async () => {
               await client.query(`SAVEPOINT sp_seq_${seqObj}`);
@@ -351,10 +351,13 @@ describe("Phase 2B3B / 2C — PostgreSQL 17 Supabase Security Hardening, RLS & R
       "DELETE must only be granted on user_sessions and idempotency_records"
     );
 
-    const matSeqPriv = await adminPool.query<{ u: boolean }>(
-      "SELECT has_sequence_privilege('npr_app_user', 'public.materials_id_seq', 'USAGE') AS u"
+    const matSeqPriv = await adminPool.query<{ u: boolean; upd: boolean }>(
+      `SELECT
+         has_sequence_privilege('npr_app_user', 'public.materials_id_seq', 'USAGE') AS u,
+         has_sequence_privilege('npr_app_user', 'public.materials_id_seq', 'UPDATE') AS upd`
     );
-    assert.equal(matSeqPriv.rows[0].u, false, "npr_app_user must not have USAGE on materials_id_seq");
+    assert.equal(matSeqPriv.rows[0].u, true, "npr_app_user must have USAGE on materials_id_seq (Migration 018)");
+    assert.equal(matSeqPriv.rows[0].upd, false, "npr_app_user must not have UPDATE (setval) on materials_id_seq");
   });
 
   it("5, 6, 7, 8, 9 & 10. npr_app_user executes full backend workflows under NOBYPASSRLS while DDL, trigger bypass, and forbidden mutations remain blocked", async () => {
@@ -378,13 +381,13 @@ describe("Phase 2B3B / 2C — PostgreSQL 17 Supabase Security Hardening, RLS & R
       /permission denied to set parameter "session_replication_role"/i
     );
 
-    // Sequence tampering blocked
+    // Sequence tampering blocked (setval denied on all sequences including materials_id_seq)
     await assert.rejects(
       () => appUserPool!.query("SELECT setval('public.invoice_number_seq', 1)"),
       /permission denied for sequence invoice_number_seq/i
     );
     await assert.rejects(
-      () => appUserPool!.query("SELECT nextval('public.materials_id_seq')"),
+      () => appUserPool!.query("SELECT setval('public.materials_id_seq', 1)"),
       /permission denied for sequence materials_id_seq/i
     );
 
@@ -410,18 +413,30 @@ describe("Phase 2B3B / 2C — PostgreSQL 17 Supabase Security Hardening, RLS & R
     const rev = await appUserPool!.query("DELETE FROM user_sessions WHERE token_hash = $1", [sHash]);
     assert.equal(rev.rowCount, 1);
 
-    // Materials price read & owner update blocked for INSERT
+    // Materials price read & Migration 018 INSERT allowed under RLS, while DELETE & invalid unit remain blocked
     const matRead = await appUserPool!.query<{ current_unit_price: string }>(
       "SELECT current_unit_price FROM materials WHERE id = $1",
       [matId]
     );
     assert.equal(matRead.rows[0].current_unit_price, "9500.00");
+    const rlsMatCode = `RLS_${randomUUID().slice(0, 8).toUpperCase()}`;
+    const insertedMat = await appUserPool!.query<{ id: number }>(
+      `INSERT INTO materials (code, name, unit, current_unit_price, is_active, version)
+       VALUES ($1, 'RLS Allowed Material', 'm³', 0.00, true, 1)
+       RETURNING id`,
+      [rlsMatCode]
+    );
+    assert.ok(insertedMat.rows[0]?.id > 0);
+    await assert.rejects(
+      () => appUserPool!.query("DELETE FROM materials WHERE id = $1", [insertedMat.rows[0].id]),
+      /permission denied for table materials/i
+    );
     await assert.rejects(
       () =>
         appUserPool!.query(
-          "INSERT INTO materials (code, name, unit, current_unit_price) VALUES ('UNAUTH', 'Unauth', 'm³', 100.00)"
+          "INSERT INTO materials (code, name, unit, current_unit_price) VALUES ('BADUNIT', 'Bad Unit', 'kg', 0.00)"
         ),
-      /permission denied for table materials/i
+      /chk_materials_unit/i
     );
 
     // Invoice creation, finalization & append-only payment under RLS

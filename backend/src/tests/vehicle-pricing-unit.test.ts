@@ -239,9 +239,11 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Unit & Migratio
     );
   });
 
-  it("blocks Cashier from updating vehicle price of an inactive material", async () => {
+  it("permits Cashier to configure vehicle price of an inactive material", async () => {
+    const executedQueries: Array<{ sql: string; params: unknown[] }> = [];
     const mockClient = {
-      query: async (sqlText: string) => {
+      query: async (sqlText: string, params?: unknown[]) => {
+        executedQueries.push({ sql: sqlText, params: params ?? [] });
         if (typeof sqlText === "string" && sqlText.includes("FOR UPDATE")) {
           return {
             rows: [
@@ -254,7 +256,21 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Unit & Migratio
                 updated_at: new Date(),
                 material_name: "Chip",
                 material_code: "CHIP",
-                material_is_active: false, // Inactive material
+                material_is_active: false,
+              },
+            ],
+          };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("UPDATE public.material_vehicle_prices")) {
+          return {
+            rows: [
+              {
+                id: 2,
+                material_id: 2,
+                vehicle_category: "TRACTOR",
+                price_per_ft3: "310.00",
+                version: 2,
+                updated_at: new Date(),
               },
             ],
           };
@@ -267,28 +283,23 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Unit & Migratio
     const mockPool = { connect: async () => mockClient } as any;
     const service = new MaterialsService(mockPool);
 
-    await assert.rejects(
-      async () => {
-        await service.updatePrice(
-          {
-            materialId: 2,
-            vehicleCategory: "TRACTOR",
-            newPrice: "310.00",
-            reason: "Attempting cashier price update on inactive product",
-            expectedVersion: 1,
-          },
-          { userId: CASHIER_USER_ID, role: "CASHIER", ipAddress: "127.0.0.1" }
-        );
+    const updated = await service.updatePrice(
+      {
+        materialId: 2,
+        vehicleCategory: "TRACTOR",
+        newPrice: "310.00",
+        reason: "Cashier configuring initial Tractor rate for Chip",
+        expectedVersion: 1,
       },
-      (err: any) => {
-        assert.ok(err instanceof ValidationError);
-        assert.match(err.message, /Cashiers can only update prices for active materials/i);
-        return true;
-      }
+      { userId: CASHIER_USER_ID, username: "cashier_sarath", role: "CASHIER", ipAddress: "127.0.0.1" }
     );
+
+    assert.equal(updated.tractorPricePerFt3, "310.00");
+    assert.ok(executedQueries.some((q) => q.sql === "COMMIT"));
   });
 
-  it("blocks Cashier from modifying material active status", async () => {
+  it("permits Cashier to modify material active status alongside price update", async () => {
+    let statusUpdated = false;
     const mockClient = {
       query: async (sqlText: string) => {
         if (typeof sqlText === "string" && sqlText.includes("FOR UPDATE")) {
@@ -308,6 +319,24 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Unit & Migratio
             ],
           };
         }
+        if (typeof sqlText === "string" && sqlText.includes("UPDATE public.materials")) {
+          statusUpdated = true;
+          return { rows: [] };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("UPDATE public.material_vehicle_prices")) {
+          return {
+            rows: [
+              {
+                id: 1,
+                material_id: 1,
+                vehicle_category: "TRACTOR",
+                price_per_ft3: "260.00",
+                version: 2,
+                updated_at: new Date(),
+              },
+            ],
+          };
+        }
         return { rows: [] };
       },
       release: () => {},
@@ -316,26 +345,21 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Unit & Migratio
     const mockPool = { connect: async () => mockClient } as any;
     const service = new MaterialsService(mockPool);
 
-    await assert.rejects(
-      async () => {
-        await service.updatePrice(
-          {
-            materialId: 1,
-            vehicleCategory: "TRACTOR",
-            newPrice: "260.00",
-            reason: "Cashier attempting to deactivate product",
-            expectedVersion: 1,
-            isActive: false, // Cashier passing isActive
-          },
-          { userId: CASHIER_USER_ID, role: "CASHIER", ipAddress: "127.0.0.1" }
-        );
+    const updated = await service.updatePrice(
+      {
+        materialId: 1,
+        vehicleCategory: "TRACTOR",
+        newPrice: "260.00",
+        reason: "Cashier updating price and deactivating material",
+        expectedVersion: 1,
+        isActive: false,
       },
-      (err: any) => {
-        assert.ok(err instanceof ValidationError);
-        assert.match(err.message, /Only Owner accounts are permitted to activate or deactivate materials/i);
-        return true;
-      }
+      { userId: CASHIER_USER_ID, username: "cashier_sarath", role: "CASHIER", ipAddress: "127.0.0.1" }
     );
+
+    assert.equal(statusUpdated, true);
+    assert.equal(updated.isActive, false);
+    assert.equal(updated.tractorPricePerFt3, "260.00");
   });
 
   it("permits Owner to configure vehicle price and activate material", async () => {

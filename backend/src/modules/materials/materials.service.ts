@@ -1,15 +1,20 @@
 import type { Pool } from "pg";
 import {
   ConflictError,
+  ForbiddenError,
   NotFoundError,
   ValidationError,
 } from "../../errors/appError.js";
 import { formatScaledDecimal, parseScaledDecimal } from "../../utils/money.js";
 import { insertAuthAuditLog } from "../auth/auth.repository.js";
 import {
+  findMaterialByCodeInsensitive,
   insertMaterialPriceHistory,
+  insertMaterialRow,
   insertMaterialVehiclePriceHistory,
+  insertMaterialVehiclePriceRow,
   listActiveMaterials,
+  listMaterialAuditActivity,
   listMaterials,
   listMaterialPriceHistory,
   listMaterialVehiclePriceHistory,
@@ -20,14 +25,33 @@ import {
   updateMaterialVehiclePriceRow,
 } from "./materials.repository.js";
 import type {
+  CreateMaterialInput,
+  MaterialActivityDto,
+  MaterialActivityFilters,
   MaterialCatalogItem,
   MaterialPriceHistoryDto,
   MaterialPriceHistoryFilters,
   MaterialRow,
   MaterialVehiclePriceDto,
   UpdateMaterialPriceInput,
+  UpdateMaterialStatusInput,
   VehicleCategory,
 } from "./materials.types.js";
+
+function parsePositivePriceStr(raw: string | number, fieldLabel: string): string {
+  let cents: bigint;
+  try {
+    cents = parseScaledDecimal(raw, 2, fieldLabel);
+  } catch (err) {
+    throw new ValidationError(
+      err instanceof Error ? err.message : `Invalid ${fieldLabel}.`
+    );
+  }
+  if (cents <= 0n || cents > 9_999_999_999_99n) {
+    throw new ValidationError(`${fieldLabel} must be greater than Rs. 0.00.`);
+  }
+  return formatScaledDecimal(cents, 2);
+}
 
 function mapMaterialRow(row: MaterialRow): MaterialCatalogItem {
   let vehiclePricesList: Array<{
@@ -104,6 +128,179 @@ export class MaterialsService {
     return this.getMaterials(false);
   }
 
+  async createMaterial(
+    input: CreateMaterialInput,
+    actor: {
+      userId?: string;
+      ownerUserId?: string;
+      username?: string;
+      role?: string;
+      ipAddress: string;
+    }
+  ): Promise<MaterialCatalogItem> {
+    if (actor.role !== "OWNER" && actor.role !== "CASHIER") {
+      throw new ForbiddenError(
+        "Only Owner and Cashier accounts are permitted to create new materials."
+      );
+    }
+
+    const actorUserId = actor.userId ?? actor.ownerUserId;
+    if (!actorUserId) {
+      throw new ValidationError("User identifier is required.");
+    }
+
+    const name = input.name.trim();
+    if (name.length < 1 || name.length > 100) {
+      throw new ValidationError(
+        "Material name must be between 1 and 100 characters."
+      );
+    }
+
+    const code = input.code.trim().toUpperCase();
+    if (code.length < 1 || code.length > 20) {
+      throw new ValidationError(
+        "Material code must be between 1 and 20 characters."
+      );
+    }
+    if (!/^[A-Za-z0-9/_.\- "']+$/.test(code)) {
+      throw new ValidationError(
+        "Material code may only contain letters, numbers, spaces, and / _ - . \" ' characters."
+      );
+    }
+
+    const tractorPriceStr = parsePositivePriceStr(
+      input.tractorPricePerFt3,
+      "Tractor price (Rs./ft³)"
+    );
+    const tipperPriceStr = parsePositivePriceStr(
+      input.tipperPricePerFt3,
+      "Tipper price (Rs./ft³)"
+    );
+
+    const client = await this.pool.connect();
+    let inTx = false;
+    try {
+      await client.query("BEGIN");
+      inTx = true;
+
+      const duplicate = await findMaterialByCodeInsensitive(client, code);
+      if (duplicate) {
+        throw new ConflictError(
+          `Material code "${code}" already exists (${duplicate.name}).`,
+          "DUPLICATE_MATERIAL_CODE"
+        );
+      }
+
+      const created = await insertMaterialRow(client, {
+        code,
+        name,
+        isActive: true,
+      });
+
+      const tractorRow = await insertMaterialVehiclePriceRow(client, {
+        materialId: created.id,
+        vehicleCategory: "TRACTOR",
+        pricePerFt3: tractorPriceStr,
+      });
+
+      const tipperRow = await insertMaterialVehiclePriceRow(client, {
+        materialId: created.id,
+        vehicleCategory: "TIPPER",
+        pricePerFt3: tipperPriceStr,
+      });
+
+      const initialReason =
+        "Initial material registration and selling price configuration";
+
+      await insertMaterialVehiclePriceHistory(client, {
+        materialId: created.id,
+        vehicleCategory: "TRACTOR",
+        oldPrice: null,
+        newPrice: tractorPriceStr,
+        oldVersion: null,
+        newVersion: tractorRow.version,
+        changedByUserId: actorUserId,
+        reason: initialReason,
+      });
+
+      await insertMaterialVehiclePriceHistory(client, {
+        materialId: created.id,
+        vehicleCategory: "TIPPER",
+        oldPrice: null,
+        newPrice: tipperPriceStr,
+        oldVersion: null,
+        newVersion: tipperRow.version,
+        changedByUserId: actorUserId,
+        reason: initialReason,
+      });
+
+      await insertAuthAuditLog(client, {
+        userId: actorUserId,
+        action: "CREATE_MATERIAL",
+        entityType: "MATERIAL",
+        entityId: String(created.id),
+        details: {
+          materialId: created.id,
+          code: created.code,
+          name: created.name,
+          unit: created.unit,
+          isActive: created.is_active,
+          tractorPricePerFt3: tractorPriceStr,
+          tipperPricePerFt3: tipperPriceStr,
+          actorUsername: actor.username ?? null,
+          actorRole: actor.role ?? null,
+        },
+        ipAddress: actor.ipAddress,
+      });
+
+      await client.query("COMMIT");
+      inTx = false;
+
+      const tractorDto: MaterialVehiclePriceDto = {
+        vehicleCategory: "TRACTOR",
+        pricePerFt3: tractorRow.price_per_ft3,
+        version: tractorRow.version,
+        updatedAt: tractorRow.updated_at.toISOString(),
+      };
+      const tipperDto: MaterialVehiclePriceDto = {
+        vehicleCategory: "TIPPER",
+        pricePerFt3: tipperRow.price_per_ft3,
+        version: tipperRow.version,
+        updatedAt: tipperRow.updated_at.toISOString(),
+      };
+
+      return {
+        id: created.id,
+        code: created.code,
+        name: created.name,
+        unit: created.unit,
+        currentUnitPrice: created.current_unit_price,
+        isActive: created.is_active,
+        version: created.version,
+        updatedAt: created.updated_at.toISOString(),
+        vehiclePrices: {
+          TRACTOR: tractorDto,
+          TIPPER: tipperDto,
+        },
+        tractorPricePerFt3: tractorDto.pricePerFt3,
+        tipperPricePerFt3: tipperDto.pricePerFt3,
+      };
+    } catch (err) {
+      if (inTx) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+      if ((err as { code?: string })?.code === "23505") {
+        throw new ConflictError(
+          `Material code "${code}" already exists.`,
+          "DUPLICATE_MATERIAL_CODE"
+        );
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async getPriceHistory(
     filters?: MaterialPriceHistoryFilters | number
   ): Promise<MaterialPriceHistoryDto[]> {
@@ -153,6 +350,161 @@ export class MaterialsService {
     }));
   }
 
+  async getMaterialActivity(
+    filters?: MaterialActivityFilters
+  ): Promise<MaterialActivityDto[]> {
+    const rows = await listMaterialAuditActivity(
+      this.pool,
+      filters,
+      filters?.limit ?? 100
+    );
+    return rows.map((row) => {
+      const details =
+        row.details && typeof row.details === "object" ? row.details : {};
+      const fallbackUsername =
+        typeof details.actorUsername === "string" ? details.actorUsername : null;
+      const fallbackRole =
+        typeof details.actorRole === "string" ? details.actorRole : null;
+
+      return {
+        id: Number(row.id),
+        userId: row.user_id,
+        username: row.username ?? fallbackUsername,
+        fullName: row.full_name ?? row.username ?? fallbackUsername,
+        role: row.role ?? fallbackRole,
+        action: row.action,
+        entityType: row.entity_type,
+        entityId: row.entity_id,
+        details,
+        ipAddress: row.ip_address,
+        createdAt:
+          row.created_at instanceof Date
+            ? row.created_at.toISOString()
+            : String(row.created_at),
+      };
+    });
+  }
+
+  async updateMaterialStatus(
+    input: UpdateMaterialStatusInput,
+    actor: {
+      userId?: string;
+      ownerUserId?: string;
+      username?: string;
+      role?: string;
+      ipAddress: string;
+    }
+  ): Promise<MaterialCatalogItem> {
+    if (actor.role !== "OWNER" && actor.role !== "CASHIER") {
+      throw new ForbiddenError(
+        "Only Owner and Cashier accounts are permitted to activate or deactivate materials."
+      );
+    }
+
+    const actorUserId = actor.userId ?? actor.ownerUserId;
+    if (!actorUserId) {
+      throw new ValidationError("User identifier is required.");
+    }
+
+    const trimmedReason = input.reason?.trim();
+    if (trimmedReason !== undefined && trimmedReason.length > 0) {
+      if (trimmedReason.length < 5) {
+        throw new ValidationError("Reason must be at least 5 characters.");
+      }
+      if (trimmedReason.length > 500) {
+        throw new ValidationError("Reason must be at most 500 characters.");
+      }
+    }
+
+    const effectiveReason =
+      trimmedReason && trimmedReason.length >= 5
+        ? trimmedReason
+        : input.isActive
+        ? "Material activated for invoicing"
+        : "Material deactivated from active catalog";
+
+    const client = await this.pool.connect();
+    let inTx = false;
+    try {
+      await client.query("BEGIN");
+      inTx = true;
+
+      const current = await lockMaterialById(client, input.materialId);
+      if (!current) {
+        throw new NotFoundError("Material not found.");
+      }
+
+      if (current.version !== input.expectedVersion) {
+        throw new ConflictError(
+          "This material was modified by another session. Reload the catalog before updating status.",
+          "VERSION_CONFLICT"
+        );
+      }
+
+      if (current.is_active === input.isActive) {
+        throw new ValidationError(
+          `Material is already ${input.isActive ? "active" : "inactive"}.`
+        );
+      }
+
+      const updated = await setMaterialActiveStatus(
+        client,
+        current.id,
+        input.isActive,
+        input.expectedVersion
+      );
+      if (!updated) {
+        throw new ConflictError(
+          "Concurrent material update detected. Please retry.",
+          "VERSION_CONFLICT"
+        );
+      }
+
+      await insertAuthAuditLog(client, {
+        userId: actorUserId,
+        action: input.isActive ? "ACTIVATE_MATERIAL" : "DEACTIVATE_MATERIAL",
+        entityType: "MATERIAL",
+        entityId: String(current.id),
+        details: {
+          materialId: current.id,
+          materialCode: current.code,
+          materialName: current.name,
+          oldIsActive: current.is_active,
+          newIsActive: input.isActive,
+          oldVersion: current.version,
+          newVersion: updated.version,
+          reason: effectiveReason,
+          actorUsername: actor.username ?? null,
+          actorRole: actor.role ?? null,
+        },
+        ipAddress: actor.ipAddress,
+      });
+
+      await client.query("COMMIT");
+      inTx = false;
+
+      let target: MaterialCatalogItem | null = null;
+      try {
+        const rows = await listMaterials(client, true);
+        const found = rows.find((r) => r.id === current.id);
+        if (found) {
+          target = mapMaterialRow(found);
+        }
+      } catch {
+        // Fallback for unit test mocks
+      }
+
+      return target ?? mapMaterialRow(updated);
+    } catch (err) {
+      if (inTx) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async updatePrice(
     input: UpdateMaterialPriceInput,
     actor: {
@@ -196,6 +548,11 @@ export class MaterialsService {
     if (!actorUserId) {
       throw new ValidationError("User identifier is required.");
     }
+    if (actor.role && actor.role !== "OWNER" && actor.role !== "CASHIER") {
+      throw new ForbiddenError(
+        "Only Owner and Cashier accounts are permitted to update material prices."
+      );
+    }
 
     const client = await this.pool.connect();
     let inTx = false;
@@ -212,18 +569,6 @@ export class MaterialsService {
         throw new ConflictError(
           "This material price was modified by another session. Reload the latest prices before updating.",
           "VERSION_CONFLICT"
-        );
-      }
-
-      if (!current.is_active && actor.role !== "OWNER") {
-        throw new ValidationError(
-          "Cashiers can only update prices for active materials. Inactive materials must be configured and activated by the Owner."
-        );
-      }
-
-      if (input.isActive !== undefined && actor.role !== "OWNER") {
-        throw new ValidationError(
-          "Only Owner accounts are permitted to activate or deactivate materials."
         );
       }
 
@@ -370,25 +715,17 @@ export class MaterialsService {
         );
       }
 
-      // Cashiers can only update prices for active materials
-      if (!current.material_is_active && actor.role !== "OWNER") {
-        throw new ValidationError(
-          "Cashiers can only update prices for active materials. Inactive materials must be configured and activated by the Owner."
-        );
-      }
-
-      // Cashiers cannot change active/inactive status
-      if (input.isActive !== undefined && actor.role !== "OWNER") {
-        throw new ValidationError(
-          "Only Owner accounts are permitted to activate or deactivate materials."
+      if (actor.role && actor.role !== "OWNER" && actor.role !== "CASHIER") {
+        throw new ForbiddenError(
+          "Only Owner and Cashier accounts are permitted to update material prices."
         );
       }
 
       const targetIsActive: boolean =
         input.isActive !== undefined ? input.isActive : Boolean(current.material_is_active);
 
-      // Handle activation status change if Owner requested
-      if (input.isActive !== undefined && actor.role === "OWNER" && targetIsActive !== current.material_is_active) {
+      // Handle activation status change if requested by Owner or Cashier
+      if (input.isActive !== undefined && targetIsActive !== current.material_is_active) {
         await setMaterialActiveStatus(client, input.materialId, targetIsActive);
       }
 
@@ -444,6 +781,8 @@ export class MaterialsService {
           vehicleCategory: input.vehicleCategory,
           oldPrice: current.price_per_ft3,
           newPrice: newPriceStr,
+          oldIsActive: current.material_is_active,
+          newIsActive: targetIsActive,
           oldVersion: current.version,
           newVersion: updated.version,
           reason: input.reason.trim(),

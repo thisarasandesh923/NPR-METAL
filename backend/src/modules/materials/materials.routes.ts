@@ -16,17 +16,35 @@ export function createMaterialsRouter(
     requireRole("OWNER", "CASHIER"),
     controller.listActive
   );
+  router.post(
+    "/",
+    requireAuth,
+    requireRole("OWNER", "CASHIER"),
+    controller.createMaterial
+  );
   router.get(
     "/price-history",
     requireAuth,
     requireRole("OWNER"),
     controller.listHistory
   );
+  router.get(
+    "/activity",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.listActivity
+  );
   router.put(
     "/:id/price",
     requireAuth,
     requireRole("OWNER", "CASHIER"),
     controller.updatePrice
+  );
+  router.patch(
+    "/:id/status",
+    requireAuth,
+    requireRole("OWNER", "CASHIER"),
+    controller.updateStatus
   );
 
   return router;

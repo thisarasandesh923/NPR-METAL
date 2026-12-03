@@ -145,13 +145,14 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM npr_app_user
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM npr_app_user;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM npr_app_user;
 
--- 2. Minimal Sequence Access (Strictly tables with INSERT privilege; excludes materials_id_seq & pgmigrations_id_seq)
+-- 2. Minimal Sequence Access (Strictly tables with INSERT privilege; excludes pgmigrations_id_seq)
 GRANT USAGE, SELECT ON SEQUENCE
     invoice_number_seq,
     receipt_number_seq,
     adjustment_number_seq,
     credit_note_number_seq,
     customers_id_seq,
+    materials_id_seq,
     material_price_history_id_seq,
     invoices_id_seq,
     invoice_items_id_seq,
@@ -171,7 +172,7 @@ GRANT UPDATE (ip_address, user_agent, expires_at) ON user_sessions TO npr_app_us
 GRANT SELECT, INSERT ON customers TO npr_app_user;
 GRANT UPDATE (name, phone, location, notes, updated_at) ON customers TO npr_app_user;
 
-GRANT SELECT ON materials TO npr_app_user;
+GRANT SELECT, INSERT ON materials TO npr_app_user;
 GRANT UPDATE (name, current_unit_price, is_active, updated_at) ON materials TO npr_app_user;
 DO $$
 BEGIN
@@ -225,8 +226,10 @@ CREATE POLICY app_customers_insert ON customers FOR INSERT TO npr_app_user WITH 
 CREATE POLICY app_customers_update ON customers FOR UPDATE TO npr_app_user USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS app_materials_select ON materials;
+DROP POLICY IF EXISTS app_materials_insert ON materials;
 DROP POLICY IF EXISTS app_materials_update ON materials;
 CREATE POLICY app_materials_select ON materials FOR SELECT TO npr_app_user USING (true);
+CREATE POLICY app_materials_insert ON materials FOR INSERT TO npr_app_user WITH CHECK (true);
 CREATE POLICY app_materials_update ON materials FOR UPDATE TO npr_app_user USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS app_price_history_select ON material_price_history;
