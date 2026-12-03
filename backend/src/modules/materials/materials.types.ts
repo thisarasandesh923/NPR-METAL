@@ -1,5 +1,7 @@
 export type VehicleCategory = "TRACTOR" | "TIPPER";
 
+export type MaterialPricingType = "VARIABLE" | "FIXED";
+
 export interface MaterialVehiclePriceDto {
   vehicleCategory: VehicleCategory;
   pricePerFt3: string | null;
@@ -14,6 +16,10 @@ export interface MaterialCatalogItem {
   unit: string;
   currentUnitPrice: string;
   isActive: boolean;
+  pricingType: MaterialPricingType;
+  fixedPriceInitialized: boolean;
+  fixedPriceInitializedByUserId: string | null;
+  fixedPriceInitializedAt: string | null;
   version: number;
   updatedAt: string;
   vehiclePrices?: Record<VehicleCategory, MaterialVehiclePriceDto | null>;
@@ -28,6 +34,10 @@ export interface MaterialRow {
   unit: string;
   current_unit_price: string;
   is_active: boolean;
+  pricing_type?: MaterialPricingType;
+  fixed_price_initialized?: boolean;
+  fixed_price_initialized_by_user_id?: string | null;
+  fixed_price_initialized_at?: Date | null;
   version: number;
   updated_at: Date;
   vehicle_prices?:
@@ -51,6 +61,9 @@ export interface MaterialVehiclePriceRow {
   material_name?: string;
   material_code?: string;
   material_is_active?: boolean;
+  material_version?: number;
+  material_pricing_type?: MaterialPricingType;
+  material_fixed_price_initialized?: boolean;
 }
 
 export interface MaterialVehiclePriceHistoryDto {
@@ -155,6 +168,17 @@ export interface UpdateMaterialStatusInput {
   isActive: boolean;
   expectedVersion: number;
   reason?: string;
+}
+
+export interface InitializeFixedMaterialInput {
+  materialId: number;
+  tractorPricePerFt3: string | number;
+  tipperPricePerFt3: string | number;
+  reason: string;
+  activate?: boolean;
+  expectedMaterialVersion?: number;
+  expectedTractorVersion?: number;
+  expectedTipperVersion?: number;
 }
 
 export interface MaterialActivityFilters {

@@ -14,21 +14,24 @@ The NPR Metal Crusher Billing & Management System is an enterprise-grade operati
 ### 2.1 User Roles
 1. **Cashier (2 Accounts Initially):**
    - Workstation-oriented, desktop-first fast billing interface.
-   - Authorized to create new customer invoices using server-enforced material prices.
+   - Authorized to create new customer invoices using server-enforced vehicle-specific (`TRACTOR` / `TIPPER`, `ft³`) material prices.
    - Authorized to search customer records and purchase history.
    - Authorized to record new cash payments against unpaid or partially paid invoices.
-   - Authorized to print confirmed A5 invoices.
+   - Authorized to print confirmed A5 and 80mm thermal invoices.
+   - Authorized to add standard `VARIABLE` materials, activate/deactivate fully configured materials, update `VARIABLE` material prices immediately, and update **initialized** `FIXED` material prices (always requiring a valid trimmed reason >= 5 characters).
    - **Strict Restriction:** Cannot edit or delete issued invoices.
    - **Strict Restriction:** Cannot edit or delete recorded payments.
-   - **Strict Restriction:** Cannot modify material prices.
-   - **Strict Restriction:** Cannot access executive reports or audit trails.
+   - **Strict Restriction:** Cannot initialize/confirm fixed material prices (`6×9`, `Metal Grey`) or edit uninitialized fixed prices.
+   - **Strict Restriction:** Cannot modify material pricing classification (`VARIABLE` vs `FIXED`).
+   - **Strict Restriction:** Cannot access executive reports, material price history, or material activity audit trails.
 
 2. **Owner (1 Account Initially):**
    - Responsive management dashboard accessible on desktop, tablet, and mobile.
    - Full oversight of sales, collected cash, outstanding debts, and customer ledgers.
-   - Exclusive authority to configure and update material prices (with full audit logging).
-   - Authority to execute auditable payment corrections and issue invoice credit notes.
-   - Authority to view cashier activity logs, system audit logs, and cash drawer reconciliations.
+   - Exclusive authority to initialize/confirm `FIXED` material prices (`6×9`, `Metal Grey`) with both Tractor and Tipper `ft³` rates and a mandatory reason.
+   - Authority (shared with Cashiers for initialized materials) to update Tractor/Tipper `ft³` prices with mandatory reason validation, full audit logging, and optimistic concurrency.
+   - Authority to execute auditable payment adjustments and issue invoice credit notes.
+   - Exclusive authority to view material price history, material activity audit logs, cashier activity logs, and cash drawer reconciliations.
 
 ### 2.2 Account Governance
 - Fixed initial user provisioning: Exactly 1 Owner and 2 Cashiers.
@@ -40,16 +43,20 @@ The NPR Metal Crusher Billing & Management System is an enterprise-grade operati
 
 ## 3. Functional Business Requirements
 
-### 3.1 Materials Management
-- **Initial Materials Catalog:**
-  1. `3/4"` (Aggregate)
-  2. `Dust` (Crushed stone powder)
-  3. `6×9` (Rubble aggregate)
-  4. `ABC` (Aggregate Base Course)
-- **Unit of Measurement:** Strictly cubic meters (`m³`).
-- **Quantities:** Must support positive decimal values with up to three decimal places (e.g. `5.250 m³`).
-- **Price Authority:** Managed strictly by the Owner. Cashiers cannot alter unit prices.
-- **Historical Snapshot Rule:** When an invoice is created, the agreed unit price and material name are frozen permanently on the line item record. Subsequent price updates by the Owner do not alter historical invoices.
+### 3.1 Materials Management & Pricing Classifications (`VARIABLE` and `FIXED`)
+- **Initial & Expanded Catalog:** Foundational aggregates (`3/4"`, `Dust`, `6×9`, `ABC`), expanded 7 catalog products (`Chip`, `2×2`, `1" (Inch)`, `1 1/2`, `SubBase`, `Mix`, `Quarry Muck`), plus `Metal Grey` (`METAL_GREY`), and dynamic `VARIABLE` materials created through Material Price Management.
+- **Pricing Classifications (`VARIABLE` vs `FIXED`):**
+  - **`VARIABLE`:** Standard materials (`3/4 Metal`, `Dust`, `ABC`, `Chip`, dynamically created materials). Both `OWNER` and `CASHIER` may update Tractor and Tipper `ft³` prices with mandatory reason (`>= 5` chars) and optimistic version locking.
+  - **`FIXED`:** Designated materials (`6×9 (Aggregate)` [`6X9`] and `Metal Grey` [`METAL_GREY`]) carrying standing Owner-initialized Tractor and Tipper `ft³` prices that persist permanently until explicitly updated.
+- **Owner-Only Fixed-Price Initialization:**
+  - `6X9` preserves its existing ID, prices, status, and sales continuity before Owner confirmation (`fixed_price_initialized = false`), while Cashiers are blocked from editing unconfirmed fixed prices.
+  - `METAL_GREY` (`Metal Grey`) starts `is_active = false` and `fixed_price_initialized = false` with `NULL` rates (never fabricated zero or `Rs. 1.00` prices) and cannot be activated or billed until the Owner initializes both positive Tractor and Tipper `ft³` prices (`POST /api/materials/:id/initialize-fixed-price`).
+- **Permanent Price Updates & Audit Visibility:**
+  - Once initialized by the Owner, both `OWNER` and `CASHIER` may permanently update Tractor and Tipper rates independently (requiring a valid non-empty reason >= 5 chars). Updated rates apply to subsequent invoices without altering historical invoices.
+  - Pricing classification (`VARIABLE`/`FIXED`) is Owner/schema controlled (`npr_app_user` cannot mutate `pricing_type`), and all price history and material activity audit logs remain strictly `OWNER`-only.
+- **Unit of Measurement & Quantities:** New sales bill in cubic feet (`ft³`, preserving legacy `m³` historical invoices) with positive decimals up to 3 decimal places (`NUMERIC(10, 3)`).
+- **Historical Snapshot Rule:** When an invoice is created, the agreed unit price, unit, vehicle category, and material name are frozen permanently on the line item record. Subsequent price updates never alter historical invoices.
+- **Migration & Rollout Precautions:** Forward-only migrations `018_allow_material_creation.sql` and `019_fixed_material_pricing.sql` (plus `database/scripts/apply_runtime_role_policies.sql`) must be applied safely via `MIGRATION_DATABASE_URL` after verified backup before rolling out this feature to production.
 
 ### 3.2 Invoicing Workflow
 - **Customer Information:**

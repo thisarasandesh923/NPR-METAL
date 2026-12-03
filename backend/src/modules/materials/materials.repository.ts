@@ -31,6 +31,10 @@ export async function listMaterials(
        m.unit,
        m.current_unit_price::text AS current_unit_price,
        m.is_active,
+       m.pricing_type,
+       m.fixed_price_initialized,
+       m.fixed_price_initialized_by_user_id,
+       m.fixed_price_initialized_at,
        m.version,
        m.updated_at,
        COALESCE(
@@ -47,7 +51,19 @@ export async function listMaterials(
      FROM public.materials m
      LEFT JOIN public.material_vehicle_prices mvp ON mvp.material_id = m.id
      ${whereSql}
-     GROUP BY m.id, m.code, m.name, m.unit, m.current_unit_price, m.is_active, m.version, m.updated_at
+     GROUP BY
+       m.id,
+       m.code,
+       m.name,
+       m.unit,
+       m.current_unit_price,
+       m.is_active,
+       m.pricing_type,
+       m.fixed_price_initialized,
+       m.fixed_price_initialized_by_user_id,
+       m.fixed_price_initialized_at,
+       m.version,
+       m.updated_at
      ORDER BY m.id ASC`
   );
   return result.rows;
@@ -74,6 +90,10 @@ export async function findActiveMaterialsByIds(
        unit,
        current_unit_price::text AS current_unit_price,
        is_active,
+       pricing_type,
+       fixed_price_initialized,
+       fixed_price_initialized_by_user_id,
+       fixed_price_initialized_at,
        version,
        updated_at
      FROM public.materials
@@ -99,6 +119,7 @@ export async function findActiveMaterialsWithVehiclePrices(
        m.unit,
        m.current_unit_price::text AS current_unit_price,
        m.is_active,
+       m.pricing_type,
        m.version,
        m.updated_at,
        mvp.vehicle_category,
@@ -125,6 +146,10 @@ export async function lockMaterialById(
        unit,
        current_unit_price::text AS current_unit_price,
        is_active,
+       pricing_type,
+       fixed_price_initialized,
+       fixed_price_initialized_by_user_id,
+       fixed_price_initialized_at,
        version,
        updated_at
      FROM public.materials
@@ -133,6 +158,28 @@ export async function lockMaterialById(
     [materialId]
   );
   return res.rows[0] ?? null;
+}
+
+export async function lockMaterialVehiclePricesForMaterial(
+  client: PoolClient,
+  materialId: number
+): Promise<MaterialVehiclePriceRow[]> {
+  const res = await client.query<MaterialVehiclePriceRow>(
+    `SELECT
+       mvp.id,
+       mvp.material_id,
+       mvp.vehicle_category,
+       mvp.price_per_ft3::text AS price_per_ft3,
+       mvp.version,
+       mvp.created_at,
+       mvp.updated_at
+     FROM public.material_vehicle_prices mvp
+     WHERE mvp.material_id = $1
+     ORDER BY mvp.vehicle_category ASC
+     FOR UPDATE`,
+    [materialId]
+  );
+  return res.rows;
 }
 
 export async function lockMaterialVehiclePrice(
@@ -150,12 +197,58 @@ export async function lockMaterialVehiclePrice(
        mvp.updated_at,
        m.name AS material_name,
        m.code AS material_code,
-       m.is_active AS material_is_active
+       m.is_active AS material_is_active,
+       m.version AS material_version,
+       m.pricing_type AS material_pricing_type,
+       m.fixed_price_initialized AS material_fixed_price_initialized
      FROM public.material_vehicle_prices mvp
      JOIN public.materials m ON m.id = mvp.material_id
      WHERE mvp.material_id = $1 AND mvp.vehicle_category = $2
      FOR UPDATE`,
     [materialId, vehicleCategory]
+  );
+  return res.rows[0] ?? null;
+}
+
+export async function markFixedMaterialInitialized(
+  client: PoolClient,
+  params: {
+    materialId: number;
+    ownerUserId: string;
+    expectedMaterialVersion: number;
+    isActive: boolean;
+  }
+): Promise<MaterialRow | null> {
+  const res = await client.query<MaterialRow>(
+    `UPDATE public.materials
+     SET fixed_price_initialized = true,
+         fixed_price_initialized_by_user_id = $2,
+         fixed_price_initialized_at = NOW(),
+         is_active = $4,
+         version = version + 1
+     WHERE id = $1
+       AND pricing_type = 'FIXED'
+       AND fixed_price_initialized = false
+       AND version = $3
+     RETURNING
+       id,
+       code,
+       name,
+       unit,
+       current_unit_price::text AS current_unit_price,
+       is_active,
+       pricing_type,
+       fixed_price_initialized,
+       fixed_price_initialized_by_user_id,
+       fixed_price_initialized_at,
+       version,
+       updated_at`,
+    [
+      params.materialId,
+      params.ownerUserId,
+      params.expectedMaterialVersion,
+      params.isActive,
+    ]
   );
   return res.rows[0] ?? null;
 }
@@ -182,6 +275,10 @@ export async function updateMaterialPriceRow(
        unit,
        current_unit_price::text AS current_unit_price,
        is_active,
+       pricing_type,
+       fixed_price_initialized,
+       fixed_price_initialized_by_user_id,
+       fixed_price_initialized_at,
        version,
        updated_at`,
     [
@@ -225,6 +322,32 @@ export async function updateMaterialVehiclePriceRow(
   return res.rows[0] ?? null;
 }
 
+export async function findMaterialByNameInsensitive(
+  client: PoolClient,
+  name: string
+): Promise<MaterialRow | null> {
+  const res = await client.query<MaterialRow>(
+    `SELECT
+       id,
+       code,
+       name,
+       unit,
+       current_unit_price::text AS current_unit_price,
+       is_active,
+       pricing_type,
+       fixed_price_initialized,
+       fixed_price_initialized_by_user_id,
+       fixed_price_initialized_at,
+       version,
+       updated_at
+     FROM public.materials
+     WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))
+     LIMIT 1`,
+    [name]
+  );
+  return res.rows[0] ?? null;
+}
+
 export async function findMaterialByCodeInsensitive(
   client: PoolClient,
   code: string
@@ -237,6 +360,10 @@ export async function findMaterialByCodeInsensitive(
        unit,
        current_unit_price::text AS current_unit_price,
        is_active,
+       pricing_type,
+       fixed_price_initialized,
+       fixed_price_initialized_by_user_id,
+       fixed_price_initialized_at,
        version,
        updated_at
      FROM public.materials
@@ -271,6 +398,10 @@ export async function insertMaterialRow(
        unit,
        current_unit_price::text AS current_unit_price,
        is_active,
+       pricing_type,
+       fixed_price_initialized,
+       fixed_price_initialized_by_user_id,
+       fixed_price_initialized_at,
        version,
        updated_at`,
     [params.code, params.name, params.isActive ?? true]
@@ -330,6 +461,10 @@ export async function setMaterialActiveStatus(
        unit,
        current_unit_price::text AS current_unit_price,
        is_active,
+       pricing_type,
+       fixed_price_initialized,
+       fixed_price_initialized_by_user_id,
+       fixed_price_initialized_at,
        version,
        updated_at`,
     params

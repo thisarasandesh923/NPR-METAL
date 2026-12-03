@@ -1,0 +1,824 @@
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import pg from "pg";
+import { createApp } from "../app.js";
+import type { SecurityConfig } from "../config/securityConfig.js";
+import { hashPassword } from "../modules/auth/password.js";
+import { MaterialsService } from "../modules/materials/materials.service.js";
+
+const { Pool } = pg;
+
+function getVerifiedLocalTestUrl(): string {
+  const testUrl = process.env.TEST_DATABASE_URL;
+  if (!testUrl) {
+    throw new Error(
+      "SAFETY ABORT: TEST_DATABASE_URL is not set. This suite refuses to run without an explicit local test URL."
+    );
+  }
+  if (testUrl.toLowerCase().includes("supabase")) {
+    throw new Error("SAFETY ABORT: TEST_DATABASE_URL references Supabase.");
+  }
+  const parsed = new URL(testUrl);
+  if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
+    throw new Error(`SAFETY ABORT: Host "${parsed.hostname}" must be local.`);
+  }
+  if (parsed.port !== "55432" || parsed.pathname !== "/npr_test_db") {
+    throw new Error(
+      "SAFETY ABORT: Target must be 127.0.0.1:55432/npr_test_db."
+    );
+  }
+  return testUrl;
+}
+
+const TEST_URL = getVerifiedLocalTestUrl();
+const adminPool = new Pool({ connectionString: TEST_URL, max: 4 });
+let appUserPool: pg.Pool;
+
+function extractCookie(setCookieHeader: string | null): string {
+  assert.ok(setCookieHeader, "Expected Set-Cookie header");
+  return setCookieHeader.split(";")[0];
+}
+
+function buildConfig(): SecurityConfig {
+  return {
+    isProduction: false,
+    allowedOrigins: new Set(["http://localhost:5173"]),
+    cookieSecure: false,
+    trustProxy: 1,
+    sessionIdleTtlMs: 30 * 60 * 1000,
+    sessionMaxLifetimeMs: 12 * 60 * 60 * 1000,
+    sessionRenewThresholdMs: 15 * 60 * 1000,
+    loginRateLimitMaxFailures: 20,
+    loginRateLimitWindowMs: 15 * 60 * 1000,
+  };
+}
+
+describe("Fixed Material Pricing (6×9 & Metal Grey) — Real PostgreSQL 17 + npr_app_user Integration Tests", () => {
+  const suffix = randomUUID().slice(0, 6).toUpperCase();
+  const ownerUsername = `fx_owner_${suffix.toLowerCase()}`;
+  const cashierUsername = `fx_cashier_${suffix.toLowerCase()}`;
+  const pwd = "FixedPriceTest!2026";
+
+  let server: Server;
+  let baseUrl = "";
+  let ownerCookie = "";
+  let cashierCookie = "";
+  let ownerUserId = "";
+  let cashierUserId = "";
+  let customerId = 0;
+
+  let mat6x9Id = 0;
+  let matMetalGreyId = 0;
+  let mat34Id = 0;
+  let seededHistoricalInvoiceId = 0;
+
+  before(async () => {
+    const dbCheck = await adminPool.query<{ db: string }>(
+      "SELECT current_database() AS db"
+    );
+    assert.equal(dbCheck.rows[0]?.db, "npr_test_db");
+
+    const hash = await hashPassword(pwd);
+    const usersRes = await adminPool.query<{ id: string; role: string }>(
+      `INSERT INTO public.users (username, password_hash, full_name, role, is_active)
+       VALUES ($1, $2, 'Fixed Test Owner', 'OWNER', true),
+              ($3, $2, 'Fixed Test Cashier', 'CASHIER', true)
+       RETURNING id, role`,
+      [ownerUsername, hash, cashierUsername]
+    );
+    for (const u of usersRes.rows) {
+      if (u.role === "OWNER") ownerUserId = u.id;
+      if (u.role === "CASHIER") cashierUserId = u.id;
+    }
+
+    const custRes = await adminPool.query<{ id: string | number }>(
+      `INSERT INTO public.customers (name, phone, location)
+       VALUES ('Fixed Pricing Customer', '0775556677', 'Hambantota Site')
+       RETURNING id`
+    );
+    customerId = Number(custRes.rows[0].id);
+
+    // Lookup canonical catalog items migrated by 009 + 015 + 019
+    const matRes = await adminPool.query<{ id: number; code: string }>(
+      `SELECT id, code FROM public.materials WHERE code IN ('6X9', 'METAL_GREY', '3/4')`
+    );
+    for (const r of matRes.rows) {
+      if (r.code === "6X9") mat6x9Id = r.id;
+      if (r.code === "METAL_GREY") matMetalGreyId = r.id;
+      if (r.code === "3/4") mat34Id = r.id;
+    }
+    assert.ok(mat6x9Id > 0, "Canonical 6X9 material must exist");
+    assert.ok(matMetalGreyId > 0, "Canonical METAL_GREY material must exist");
+    assert.ok(mat34Id > 0, "Canonical 3/4 material must exist");
+
+    // Ensure clean uninitialized 6X9 baseline with valid Tractor/Tipper ft3 prices
+    // and uninitialized inactive METAL_GREY with NULL vehicle prices for deterministic testing
+    await adminPool.query(
+      `UPDATE public.materials
+       SET is_active = true,
+           fixed_price_initialized = false,
+           fixed_price_initialized_by_user_id = NULL,
+           fixed_price_initialized_at = NULL
+       WHERE id = $1`,
+      [mat6x9Id]
+    );
+    await adminPool.query(
+      `UPDATE public.material_vehicle_prices
+       SET price_per_ft3 = CASE vehicle_category WHEN 'TRACTOR' THEN 240.00 ELSE 230.00 END
+       WHERE material_id = $1`,
+      [mat6x9Id]
+    );
+    await adminPool.query(
+      `UPDATE public.materials
+       SET is_active = false,
+           fixed_price_initialized = false,
+           fixed_price_initialized_by_user_id = NULL,
+           fixed_price_initialized_at = NULL
+       WHERE id = $1`,
+      [matMetalGreyId]
+    );
+    await adminPool.query(
+      `UPDATE public.material_vehicle_prices
+       SET price_per_ft3 = NULL
+       WHERE material_id = $1`,
+      [matMetalGreyId]
+    );
+    await adminPool.query(
+      `UPDATE public.material_vehicle_prices
+       SET price_per_ft3 = CASE vehicle_category WHEN 'TRACTOR' THEN 250.00 ELSE 240.00 END
+       WHERE material_id = $1`,
+      [mat34Id]
+    );
+
+    const appUrl = new URL(TEST_URL);
+    appUrl.username = "npr_app_user";
+    appUrl.password =
+      process.env.TEST_APP_USER_PASSWORD ?? "test_only_app_password_2b2";
+    appUserPool = new Pool({ connectionString: appUrl.toString(), max: 8 });
+
+    const app = createApp({ pool: appUserPool, securityConfig: buildConfig() });
+    server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    const ownerLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-Forwarded-For": `203.0.113.${Math.floor(Math.random() * 200) + 10}`,
+      },
+      body: JSON.stringify({ username: ownerUsername, password: pwd }),
+    });
+    assert.equal(ownerLogin.status, 200);
+    ownerCookie = extractCookie(ownerLogin.headers.get("set-cookie"));
+
+    const cashierLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-Forwarded-For": `203.0.113.${Math.floor(Math.random() * 200) + 10}`,
+      },
+      body: JSON.stringify({ username: cashierUsername, password: pwd }),
+    });
+    assert.equal(cashierLogin.status, 200);
+    cashierCookie = extractCookie(cashierLogin.headers.get("set-cookie"));
+  });
+
+  after(async () => {
+    if (server) {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    if (appUserPool) {
+      await appUserPool.end();
+    }
+    if (adminPool) {
+      await adminPool.end();
+    }
+  });
+
+  it("1. Verifies DB state & RLS: 6X9 & METAL_GREY are FIXED, variable items stay VARIABLE, and npr_app_user cannot spoof pricing_type or init", async () => {
+    const dbRows = await adminPool.query<{
+      code: string;
+      pricing_type: string;
+      fixed_price_initialized: boolean;
+      is_active: boolean;
+    }>(
+      `SELECT code, pricing_type, fixed_price_initialized, is_active
+       FROM public.materials
+       WHERE code IN ('6X9', 'METAL_GREY', '3/4', 'DUST', 'ABC')
+       ORDER BY code`
+    );
+    const byCode = new Map(dbRows.rows.map((r) => [r.code, r]));
+    assert.equal(byCode.get("6X9")?.pricing_type, "FIXED");
+    assert.equal(byCode.get("6X9")?.fixed_price_initialized, false);
+    assert.equal(byCode.get("6X9")?.is_active, true);
+
+    assert.equal(byCode.get("METAL_GREY")?.pricing_type, "FIXED");
+    assert.equal(byCode.get("METAL_GREY")?.fixed_price_initialized, false);
+    assert.equal(byCode.get("METAL_GREY")?.is_active, false);
+
+    assert.equal(byCode.get("3/4")?.pricing_type, "VARIABLE");
+    assert.equal(byCode.get("DUST")?.pricing_type, "VARIABLE");
+    assert.equal(byCode.get("ABC")?.pricing_type, "VARIABLE");
+
+    // npr_app_user cannot alter pricing_type column
+    await assert.rejects(
+      () =>
+        appUserPool.query(
+          "UPDATE public.materials SET pricing_type = 'FIXED' WHERE id = $1",
+          [mat34Id]
+        ),
+      /permission denied/i
+    );
+
+    // npr_app_user cannot fake fixed_price_initialized using a CASHIER UUID
+    await assert.rejects(
+      () =>
+        appUserPool.query(
+          `UPDATE public.materials
+           SET fixed_price_initialized = true,
+               fixed_price_initialized_by_user_id = $2,
+               fixed_price_initialized_at = NOW()
+           WHERE id = $1`,
+          [matMetalGreyId, cashierUserId]
+        ),
+      /violates row-level security policy|Only active OWNER accounts/i
+    );
+
+    // npr_app_user cannot insert FIXED material directly
+    await assert.rejects(
+      () =>
+        appUserPool.query(
+          `INSERT INTO public.materials (code, name, unit, current_unit_price, is_active, pricing_type)
+           VALUES ($1, 'Rogue Fixed', 'm³', 0.00, false, 'FIXED')`,
+          [`ROGUE_${suffix}`]
+        ),
+      /violates row-level security policy|Only active OWNER/i
+    );
+  });
+
+  it("2. Keeps existing active 6×9 billable pre-confirmation while blocking Cashiers from editing unconfirmed fixed price & blocking Metal Grey billing/activation", async () => {
+    // 2a. Cashier CANNOT activate uninitialized Metal Grey
+    const mgStatusRes = await fetch(`${baseUrl}/api/materials/${matMetalGreyId}/status`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: ownerCookie,
+      },
+      body: JSON.stringify({ isActive: true, expectedVersion: 1 }),
+    });
+    assert.equal(mgStatusRes.status, 400);
+
+    // 2b. Cashier CANNOT bill inactive Metal Grey
+    const mgBillRes = await fetch(`${baseUrl}/api/invoices`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: cashierCookie,
+      },
+      body: JSON.stringify({
+        customerId,
+        vehicleCategory: "TRACTOR",
+        items: [{ materialId: matMetalGreyId, quantity: "5.000" }],
+        hasTransport: false,
+        transportFee: "0.00",
+        initialPaymentAmount: "0.00",
+        idempotencyKey: randomUUID(),
+      }),
+    });
+    assert.equal(mgBillRes.status, 400);
+
+    // 2c. Ongoing sales of existing valid 6X9 work cleanly before Owner confirmation
+    const bill6x9Pre = await fetch(`${baseUrl}/api/invoices`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: cashierCookie,
+      },
+      body: JSON.stringify({
+        customerId,
+        vehicleCategory: "TRACTOR",
+        items: [{ materialId: mat6x9Id, quantity: "10.000" }],
+        hasTransport: false,
+        transportFee: "0.00",
+        initialPaymentAmount: "1000.00",
+        idempotencyKey: randomUUID(),
+      }),
+    });
+    assert.equal(bill6x9Pre.status, 201);
+    const invJson = (await bill6x9Pre.json()) as {
+      data: { invoice: { id: number; grandTotal: string; balanceDue: string } };
+    };
+    assert.equal(invJson.data.invoice.grandTotal, "2400.00");
+    assert.equal(invJson.data.invoice.balanceDue, "1400.00");
+    seededHistoricalInvoiceId = invJson.data.invoice.id;
+
+    // 2d. Cashier CANNOT modify unconfirmed 6X9 fixed price
+    const catRes = await fetch(`${baseUrl}/api/materials?includeInactive=true`, {
+      headers: { Cookie: cashierCookie },
+    });
+    const catJson = (await catRes.json()) as {
+      data: { materials: Array<{ id: number; vehiclePrices?: { TRACTOR?: { version: number } } }> };
+    };
+    const mat6x9 = catJson.data.materials.find((m) => m.id === mat6x9Id)!;
+
+    const cashierEdit6x9 = await fetch(`${baseUrl}/api/materials/${mat6x9Id}/price`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: cashierCookie,
+      },
+      body: JSON.stringify({
+        vehicleCategory: "TRACTOR",
+        newPrice: "999.00",
+        reason: "Cashier editing before owner confirmation",
+        expectedVersion: mat6x9.vehiclePrices?.TRACTOR?.version ?? 1,
+      }),
+    });
+    assert.equal(cashierEdit6x9.status, 403);
+  });
+
+  it("3. Owner initializes Metal Grey & confirms 6×9 fixed prices; blocks Cashier initialization, duplicate Metal Grey, and whitespace reasons", async () => {
+    // Cashier cannot initialize
+    const cashierInitRes = await fetch(
+      `${baseUrl}/api/materials/${matMetalGreyId}/initialize-fixed-price`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: cashierCookie,
+        },
+        body: JSON.stringify({
+          tractorPricePerFt3: "310.00",
+          tipperPricePerFt3: "295.00",
+          reason: "Cashier attempting init",
+        }),
+      }
+    );
+    assert.equal(cashierInitRes.status, 403);
+
+    // Owner initializes Metal Grey with explicit activate: true (even if userId spoof sent, session Owner wins)
+    const ownerInitMg = await fetch(
+      `${baseUrl}/api/materials/${matMetalGreyId}/initialize-fixed-price`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: ownerCookie,
+        },
+        body: JSON.stringify({
+          tractorPricePerFt3: "310.00",
+          tipperPricePerFt3: "295.00",
+          reason: "Initial standing Metal Grey ft3 prices approved by Owner",
+          activate: true,
+          userId: cashierUserId,
+        }),
+      }
+    );
+    assert.equal(ownerInitMg.status, 200);
+    const mgInitJson = (await ownerInitMg.json()) as {
+      data: {
+        material: {
+          pricingType: string;
+          fixedPriceInitialized: boolean;
+          fixedPriceInitializedByUserId: string;
+          isActive: boolean;
+          tractorPricePerFt3: string;
+          tipperPricePerFt3: string;
+        };
+      };
+    };
+    assert.equal(mgInitJson.data.material.pricingType, "FIXED");
+    assert.equal(mgInitJson.data.material.fixedPriceInitialized, true);
+    assert.equal(mgInitJson.data.material.fixedPriceInitializedByUserId, ownerUserId);
+    assert.equal(mgInitJson.data.material.isActive, true);
+    assert.equal(mgInitJson.data.material.tractorPricePerFt3, "310.00");
+    assert.equal(mgInitJson.data.material.tipperPricePerFt3, "295.00");
+
+    // Owner confirms existing 6X9 fixed prices
+    const ownerConfirm6x9 = await fetch(
+      `${baseUrl}/api/materials/${mat6x9Id}/initialize-fixed-price`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: ownerCookie,
+        },
+        body: JSON.stringify({
+          tractorPricePerFt3: "240.00",
+          tipperPricePerFt3: "230.00",
+          reason: "Owner confirmation of standing 6x9 fixed prices",
+        }),
+      }
+    );
+    assert.equal(ownerConfirm6x9.status, 200);
+
+    // Duplicate Metal Grey creation via generic Add Material blocked
+    const dupMg = await fetch(`${baseUrl}/api/materials`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: ownerCookie,
+      },
+      body: JSON.stringify({
+        name: "Metal Grey",
+        code: "MG_DUP",
+        tractorPricePerFt3: "300.00",
+        tipperPricePerFt3: "290.00",
+      }),
+    });
+    assert.equal(dupMg.status, 409);
+  });
+
+  it("4. Permits Cashier permanent fixed-price editing with reason, preserves independent Tractor/Tipper rates, keeps variable flow intact, and never recalculates historical invoices", async () => {
+    const catRes = await fetch(`${baseUrl}/api/materials?includeInactive=true`, {
+      headers: { Cookie: ownerCookie },
+    });
+    const catJson = (await catRes.json()) as {
+      data: {
+        materials: Array<{
+          id: number;
+          tractorPricePerFt3: string | null;
+          tipperPricePerFt3: string | null;
+          vehiclePrices?: {
+            TRACTOR?: { version: number };
+            TIPPER?: { version: number };
+          };
+        }>;
+      };
+    };
+    const mg = catJson.data.materials.find((m) => m.id === matMetalGreyId)!;
+    const mat6x9 = catJson.data.materials.find((m) => m.id === mat6x9Id)!;
+    const mat34 = catJson.data.materials.find((m) => m.id === mat34Id)!;
+
+    // Missing/whitespace reason blocked
+    const badReasonRes = await fetch(`${baseUrl}/api/materials/${matMetalGreyId}/price`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: cashierCookie,
+      },
+      body: JSON.stringify({
+        vehicleCategory: "TRACTOR",
+        newPrice: "325.00",
+        reason: "   ",
+        expectedVersion: mg.vehiclePrices!.TRACTOR!.version,
+      }),
+    });
+    assert.equal(badReasonRes.status, 400);
+
+    // Cashier updates Metal Grey TRACTOR price permanently; TIPPER must stay 295.00
+    const cashierEditMg = await fetch(`${baseUrl}/api/materials/${matMetalGreyId}/price`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: cashierCookie,
+      },
+      body: JSON.stringify({
+        vehicleCategory: "TRACTOR",
+        newPrice: "325.00",
+        reason: "Quarry transport surcharge adjustment for Metal Grey Tractor",
+        expectedVersion: mg.vehiclePrices!.TRACTOR!.version,
+      }),
+    });
+    assert.equal(cashierEditMg.status, 200);
+    const updatedMg = (await cashierEditMg.json()) as {
+      data: { material: { tractorPricePerFt3: string; tipperPricePerFt3: string } };
+    };
+    assert.equal(updatedMg.data.material.tractorPricePerFt3, "325.00");
+    assert.equal(updatedMg.data.material.tipperPricePerFt3, "295.00");
+
+    // Stale version conflict rejected (409)
+    const staleEditRes = await fetch(`${baseUrl}/api/materials/${matMetalGreyId}/price`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: ownerCookie,
+      },
+      body: JSON.stringify({
+        vehicleCategory: "TRACTOR",
+        newPrice: "340.00",
+        reason: "Stale concurrency test",
+        expectedVersion: mg.vehiclePrices!.TRACTOR!.version,
+      }),
+    });
+    assert.equal(staleEditRes.status, 409);
+
+    // Issue two consecutive Metal Grey TRACTOR invoices -> price persists at 325.00 across both
+    for (let i = 0; i < 2; i += 1) {
+      const invRes = await fetch(`${baseUrl}/api/invoices`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: cashierCookie,
+        },
+        body: JSON.stringify({
+          customerId,
+          vehicleCategory: "TRACTOR",
+          items: [{ materialId: matMetalGreyId, quantity: "4.000" }],
+          hasTransport: false,
+          transportFee: "0.00",
+          initialPaymentAmount: "0.00",
+          idempotencyKey: randomUUID(),
+        }),
+      });
+      assert.equal(invRes.status, 201);
+      const j = (await invRes.json()) as {
+        data: { invoice: { grandTotal: string; items: Array<{ unitPrice: string }> } };
+      };
+      assert.equal(j.data.invoice.items[0].unitPrice, "325.00");
+      assert.equal(j.data.invoice.grandTotal, "1300.00");
+    }
+
+    // Issue Metal Grey TIPPER invoice -> still uses independent 295.00
+    const tipperInvRes = await fetch(`${baseUrl}/api/invoices`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: cashierCookie,
+      },
+      body: JSON.stringify({
+        customerId,
+        vehicleCategory: "TIPPER",
+        items: [{ materialId: matMetalGreyId, quantity: "4.000" }],
+        hasTransport: false,
+        transportFee: "0.00",
+        initialPaymentAmount: "0.00",
+        idempotencyKey: randomUUID(),
+      }),
+    });
+    assert.equal(tipperInvRes.status, 201);
+    const tipperJson = (await tipperInvRes.json()) as {
+      data: { invoice: { grandTotal: string; items: Array<{ unitPrice: string }> } };
+    };
+    assert.equal(tipperJson.data.invoice.items[0].unitPrice, "295.00");
+    assert.equal(tipperJson.data.invoice.grandTotal, "1180.00");
+
+    // Update confirmed 6X9 price to 275.00 -> previously issued 6X9 invoice remains 240.00 / 2400.00!
+    const edit6x9Res = await fetch(`${baseUrl}/api/materials/${mat6x9Id}/price`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: ownerCookie,
+      },
+      body: JSON.stringify({
+        vehicleCategory: "TRACTOR",
+        newPrice: "275.00",
+        reason: "Updated standing 6x9 rate after crusher overhaul",
+        expectedVersion: mat6x9.vehiclePrices!.TRACTOR!.version,
+      }),
+    });
+    assert.equal(edit6x9Res.status, 200);
+
+    const oldInvDetailRes = await fetch(
+      `${baseUrl}/api/invoices/${seededHistoricalInvoiceId}`,
+      { headers: { Cookie: ownerCookie } }
+    );
+    assert.equal(oldInvDetailRes.status, 200);
+    const oldInv = (await oldInvDetailRes.json()) as {
+      data: {
+        invoice: {
+          grandTotal: string;
+          balanceDue: string;
+          items: Array<{ unitPrice: string }>;
+        };
+      };
+    };
+    assert.equal(oldInv.data.invoice.items[0].unitPrice, "240.00");
+    assert.equal(oldInv.data.invoice.grandTotal, "2400.00");
+    assert.equal(oldInv.data.invoice.balanceDue, "1400.00");
+
+    // Variable material (3/4) workflow continues untouched
+    const edit34Res = await fetch(`${baseUrl}/api/materials/${mat34Id}/price`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: cashierCookie,
+      },
+      body: JSON.stringify({
+        vehicleCategory: "TRACTOR",
+        newPrice: "255.00",
+        reason: "Standard variable 3/4 price update check",
+        expectedVersion: mat34.vehiclePrices!.TRACTOR!.version,
+      }),
+    });
+    assert.equal(edit34Res.status, 200);
+
+    // Audit visibility remains strictly OWNER-only; single non-duplicate events recorded
+    const cashierAuditRes = await fetch(`${baseUrl}/api/materials/activity`, {
+      headers: { Cookie: cashierCookie },
+    });
+    assert.equal(cashierAuditRes.status, 403);
+
+    const ownerAuditRes = await fetch(
+      `${baseUrl}/api/materials/activity?materialId=${matMetalGreyId}`,
+      { headers: { Cookie: ownerCookie } }
+    );
+    assert.equal(ownerAuditRes.status, 200);
+    const ownerAuditJson = (await ownerAuditRes.json()) as {
+      data: { activity: Array<{ action: string; userId: string }> };
+    };
+    const initEvents = ownerAuditJson.data.activity.filter(
+      (a) => a.action === "INITIALIZE_FIXED_MATERIAL_PRICE"
+    );
+    assert.equal(initEvents.length, 1);
+    assert.equal(initEvents[0].userId, ownerUserId);
+
+    // Real PostgreSQL rollback verification when fixed initialization fails mid-transaction
+    const rbMatRes = await adminPool.query<{ id: number }>(
+      `INSERT INTO public.materials (code, name, unit, current_unit_price, is_active, pricing_type, fixed_price_initialized)
+       VALUES ($1, 'Rollback Fixed Test', 'm³', 0.00, false, 'FIXED', false)
+       RETURNING id`,
+      [`RB_FX_${suffix}`]
+    );
+    const rbMatId = rbMatRes.rows[0].id;
+    await adminPool.query(
+      `INSERT INTO public.material_vehicle_prices (material_id, vehicle_category, price_per_ft3, version)
+       VALUES ($1, 'TRACTOR', NULL, 1), ($1, 'TIPPER', NULL, 1)`,
+      [rbMatId]
+    );
+
+    const svc = new MaterialsService(appUserPool);
+    await assert.rejects(() =>
+      svc.initializeFixedMaterial(
+        {
+          materialId: rbMatId,
+          tractorPricePerFt3: "300.00",
+          tipperPricePerFt3: "290.00",
+          reason: "Mid-transaction rollback verification test",
+        },
+        {
+          userId: "99999999-9999-4999-8999-999999999999",
+          role: "OWNER",
+          ipAddress: "127.0.0.1",
+        }
+      )
+    );
+
+    const afterRbMat = await adminPool.query<{
+      fixed_price_initialized: boolean;
+      is_active: boolean;
+    }>(
+      "SELECT fixed_price_initialized, is_active FROM public.materials WHERE id = $1",
+      [rbMatId]
+    );
+    assert.equal(afterRbMat.rows[0].fixed_price_initialized, false);
+    assert.equal(afterRbMat.rows[0].is_active, false);
+
+    const afterRbVp = await adminPool.query<{ price_per_ft3: string | null }>(
+      "SELECT price_per_ft3::text AS price_per_ft3 FROM public.material_vehicle_prices WHERE material_id = $1",
+      [rbMatId]
+    );
+    assert.ok(afterRbVp.rows.every((r) => r.price_per_ft3 === null));
+  });
+
+  it("5. Verifies trigger immutability on init metadata/pricing_type, preserves inactive 6X9 on confirm, and verifies full Owner price-history audit fields", async () => {
+    // Trigger must block overwriting fixed_price_initialized_by_user_id or reverting fixed_price_initialized after init
+    const secondOwnerRes = await adminPool.query<{ id: string }>(
+      `INSERT INTO public.users (username, password_hash, full_name, role, is_active)
+       VALUES ($1, $2, 'Second Owner', 'OWNER', true)
+       RETURNING id`,
+      [`fx_owner2_${suffix.toLowerCase()}`, await hashPassword(pwd)]
+    );
+    const secondOwnerId = secondOwnerRes.rows[0].id;
+
+    await assert.rejects(
+      () =>
+        appUserPool.query(
+          `UPDATE public.materials
+           SET fixed_price_initialized_by_user_id = $2
+           WHERE id = $1`,
+          [matMetalGreyId, secondOwnerId]
+        ),
+      /immutable|cannot be modified after initialization/i
+    );
+
+    await assert.rejects(
+      () =>
+        appUserPool.query(
+          `UPDATE public.materials
+           SET fixed_price_initialized = false,
+               fixed_price_initialized_by_user_id = NULL,
+               fixed_price_initialized_at = NULL
+           WHERE id = $1`,
+          [matMetalGreyId]
+        ),
+      /cannot be reverted/i
+    );
+
+    // Even admin cannot change pricing_type after migration 019 trigger is installed
+    await assert.rejects(
+      () =>
+        adminPool.query(
+          "UPDATE public.materials SET pricing_type = 'FIXED' WHERE id = $1",
+          [mat34Id]
+        ),
+      /cannot be changed/i
+    );
+
+    // Inactive uninitialized FIXED material stays inactive when confirmed without activate:true
+    const inactiveFxRes = await adminPool.query<{ id: number }>(
+      `INSERT INTO public.materials (code, name, unit, current_unit_price, is_active, pricing_type, fixed_price_initialized)
+       VALUES ($1, 'Inactive 6x9 Twin', 'm³', 0.00, false, 'FIXED', false)
+       RETURNING id`,
+      [`INACT_FX_${suffix}`]
+    );
+    const inactiveFxId = inactiveFxRes.rows[0].id;
+    await adminPool.query(
+      `INSERT INTO public.material_vehicle_prices (material_id, vehicle_category, price_per_ft3, version)
+       VALUES ($1, 'TRACTOR', 240.00, 1), ($1, 'TIPPER', 230.00, 1)`,
+      [inactiveFxId]
+    );
+
+    const confirmInactiveRes = await fetch(
+      `${baseUrl}/api/materials/${inactiveFxId}/initialize-fixed-price`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: ownerCookie,
+        },
+        body: JSON.stringify({
+          tractorPricePerFt3: "240.00",
+          tipperPricePerFt3: "230.00",
+          reason: "Confirm prices while keeping material inactive",
+        }),
+      }
+    );
+    assert.equal(confirmInactiveRes.status, 200);
+    const confirmInactiveJson = (await confirmInactiveRes.json()) as {
+      data: { material: { fixedPriceInitialized: boolean; isActive: boolean } };
+    };
+    assert.equal(confirmInactiveJson.data.material.fixedPriceInitialized, true);
+    assert.equal(
+      confirmInactiveJson.data.material.isActive,
+      false,
+      "Previously inactive fixed material must remain inactive unless activate=true is requested"
+    );
+
+    // Verify Owner price-history contains authenticated Cashier actor, oldPrice, newPrice, reason, vehicleCategory, timestamp
+    const histRes = await fetch(
+      `${baseUrl}/api/materials/price-history?materialId=${matMetalGreyId}&vehicleCategory=TRACTOR`,
+      { headers: { Cookie: ownerCookie } }
+    );
+    assert.equal(histRes.status, 200);
+    const histJson = (await histRes.json()) as {
+      data: {
+        history: Array<{
+          vehicleCategory: string;
+          oldPrice: string | null;
+          newPrice: string;
+          changedByUserId: string;
+          changedByRole: string;
+          reason: string;
+          createdAt: string;
+        }>;
+      };
+    };
+    const cashierEditEntry = histJson.data.history.find(
+      (h) => h.changedByUserId === cashierUserId && h.newPrice === "325.00"
+    );
+    assert.ok(cashierEditEntry, "Owner price-history must contain Cashier Tractor update entry");
+    assert.equal(cashierEditEntry.oldPrice, "310.00");
+    assert.equal(cashierEditEntry.vehicleCategory, "TRACTOR");
+    assert.equal(cashierEditEntry.changedByRole, "CASHIER");
+    assert.equal(
+      cashierEditEntry.reason,
+      "Quarry transport surcharge adjustment for Metal Grey Tractor"
+    );
+    assert.ok(
+      !Number.isNaN(Date.parse(cashierEditEntry.createdAt)),
+      "Audit history timestamp must be a valid ISO timestamp"
+    );
+
+    // Verify Owner price-history route also blocks Cashier (403)
+    const cashierHistRes = await fetch(
+      `${baseUrl}/api/materials/price-history`,
+      { headers: { Cookie: cashierCookie } }
+    );
+    assert.equal(cashierHistRes.status, 403);
+  });
+});

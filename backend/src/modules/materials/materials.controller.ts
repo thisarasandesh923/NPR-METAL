@@ -62,6 +62,47 @@ const updateStatusSchema = z.object({
     .optional(),
 });
 
+const initializeFixedPriceSchema = z.object({
+  tractorPricePerFt3: z.union([
+    z.string({ error: "Tractor price (Rs./ft³) is required." }).trim().min(1, "Tractor price (Rs./ft³) is required."),
+    z.number({ error: "Tractor price (Rs./ft³) must be a valid number." }).finite(),
+  ]),
+  tipperPricePerFt3: z.union([
+    z.string({ error: "Tipper price (Rs./ft³) is required." }).trim().min(1, "Tipper price (Rs./ft³) is required."),
+    z.number({ error: "Tipper price (Rs./ft³) must be a valid number." }).finite(),
+  ]),
+  reason: z
+    .string({ error: "Initialization reason is required." })
+    .trim()
+    .min(5, "Reason must be at least 5 characters.")
+    .max(500, "Reason must be at most 500 characters."),
+  activate: z.boolean().optional(),
+  expectedMaterialVersion: z.number().int().positive().optional(),
+  expectedTractorVersion: z.number().int().positive().optional(),
+  expectedTipperVersion: z.number().int().positive().optional(),
+});
+
+function rejectClassificationOverride(body: unknown): void {
+  if (!body || typeof body !== "object") {
+    return;
+  }
+  const obj = body as Record<string, unknown>;
+  if (
+    "pricingType" in obj ||
+    "pricing_type" in obj ||
+    "fixedPriceInitialized" in obj ||
+    "fixed_price_initialized" in obj ||
+    "fixedPriceInitializedByUserId" in obj ||
+    "fixed_price_initialized_by_user_id" in obj ||
+    "fixedPriceInitializedAt" in obj ||
+    "fixed_price_initialized_at" in obj
+  ) {
+    throw new ForbiddenError(
+      "Material pricing classification and initialization state are server-controlled."
+    );
+  }
+}
+
 export class MaterialsController {
   constructor(private readonly materialsService: MaterialsService) {}
 
@@ -88,6 +129,8 @@ export class MaterialsController {
         "Only Owner and Cashier accounts are permitted to create new materials."
       );
     }
+
+    rejectClassificationOverride(req.body);
 
     const parsed = createMaterialSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -241,6 +284,8 @@ export class MaterialsController {
       );
     }
 
+    rejectClassificationOverride(req.body);
+
     const rawId = Array.isArray(req.params.id)
       ? req.params.id[0]
       : req.params.id;
@@ -293,6 +338,8 @@ export class MaterialsController {
       );
     }
 
+    rejectClassificationOverride(req.body);
+
     const rawId = Array.isArray(req.params.id)
       ? req.params.id[0]
       : req.params.id;
@@ -318,6 +365,62 @@ export class MaterialsController {
         isActive: parsed.data.isActive,
         expectedVersion: parsed.data.expectedVersion,
         reason: parsed.data.reason,
+      },
+      {
+        userId: req.auth.user.id,
+        username: req.auth.user.username,
+        role: req.auth.user.role,
+        ipAddress,
+      }
+    );
+
+    res.status(200).json({
+      success: true,
+      data: { material },
+    });
+  };
+
+  initializeFixedPrice = async (req: Request, res: Response): Promise<void> => {
+    if (!req.auth) {
+      throw new UnauthorizedError("Authentication required.");
+    }
+    if (req.auth.user.role !== "OWNER") {
+      throw new ForbiddenError(
+        "Only Owner accounts are permitted to initialize fixed material prices."
+      );
+    }
+
+    rejectClassificationOverride(req.body);
+
+    const rawId = Array.isArray(req.params.id)
+      ? req.params.id[0]
+      : req.params.id;
+    const materialId = Number(rawId);
+    if (!Number.isInteger(materialId) || materialId <= 0) {
+      throw new ValidationError("Invalid material ID.");
+    }
+
+    const parsed = initializeFixedPriceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(
+        parsed.error.issues[0]?.message ?? "Invalid fixed-price initialization payload."
+      );
+    }
+
+    const ipAddress = (req.ip || req.socket.remoteAddress || "unknown").slice(
+      0,
+      45
+    );
+    const material = await this.materialsService.initializeFixedMaterial(
+      {
+        materialId,
+        tractorPricePerFt3: parsed.data.tractorPricePerFt3,
+        tipperPricePerFt3: parsed.data.tipperPricePerFt3,
+        reason: parsed.data.reason,
+        activate: parsed.data.activate,
+        expectedMaterialVersion: parsed.data.expectedMaterialVersion,
+        expectedTractorVersion: parsed.data.expectedTractorVersion,
+        expectedTipperVersion: parsed.data.expectedTipperVersion,
       },
       {
         userId: req.auth.user.id,

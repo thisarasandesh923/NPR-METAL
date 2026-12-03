@@ -143,6 +143,25 @@ export async function updateMaterialStatus(
   return data.material;
 }
 
+export async function initializeFixedMaterialPrices(
+  materialId: number,
+  body: {
+    tractorPricePerFt3: string;
+    tipperPricePerFt3: string;
+    reason: string;
+    activate?: boolean;
+    expectedMaterialVersion?: number;
+    expectedTractorVersion?: number;
+    expectedTipperVersion?: number;
+  }
+): Promise<MaterialCatalogItem> {
+  const data = await apiRequest<{ material: MaterialCatalogItem }>(
+    `/api/materials/${materialId}/initialize-fixed-price`,
+    { method: "POST", body }
+  );
+  return data.material;
+}
+
 export interface FetchMaterialActivityParams {
   materialId?: number;
   action?: string;

@@ -164,6 +164,11 @@ export function MaterialItemsSection({
                         </option>
                       ))}
                     </select>
+                    {mat?.pricingType === "FIXED" && (
+                      <span className="mt-1 inline-flex items-center rounded-full bg-purple-50 px-2 py-0.5 text-[10px] font-bold text-purple-800">
+                        Fixed Price
+                      </span>
+                    )}
                   </td>
                   <td>
                     <div className="relative w-40">

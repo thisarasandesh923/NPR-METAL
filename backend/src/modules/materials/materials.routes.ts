@@ -34,6 +34,12 @@ export function createMaterialsRouter(
     requireRole("OWNER"),
     controller.listActivity
   );
+  router.post(
+    "/:id/initialize-fixed-price",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.initializeFixedPrice
+  );
   router.put(
     "/:id/price",
     requireAuth,

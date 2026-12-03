@@ -182,6 +182,16 @@ BEGIN
     ) THEN
         GRANT UPDATE (version) ON materials TO npr_app_user;
     END IF;
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'materials' AND column_name = 'fixed_price_initialized'
+    ) THEN
+        GRANT UPDATE (
+            fixed_price_initialized,
+            fixed_price_initialized_by_user_id,
+            fixed_price_initialized_at
+        ) ON materials TO npr_app_user;
+    END IF;
 END
 $$;
 GRANT SELECT, INSERT ON material_price_history TO npr_app_user;
@@ -229,8 +239,40 @@ DROP POLICY IF EXISTS app_materials_select ON materials;
 DROP POLICY IF EXISTS app_materials_insert ON materials;
 DROP POLICY IF EXISTS app_materials_update ON materials;
 CREATE POLICY app_materials_select ON materials FOR SELECT TO npr_app_user USING (true);
-CREATE POLICY app_materials_insert ON materials FOR INSERT TO npr_app_user WITH CHECK (true);
-CREATE POLICY app_materials_update ON materials FOR UPDATE TO npr_app_user USING (true) WITH CHECK (true);
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'materials' AND column_name = 'pricing_type'
+    ) THEN
+        IF to_regprocedure('enforce_fixed_material_security()') IS NOT NULL THEN
+            REVOKE ALL ON FUNCTION enforce_fixed_material_security() FROM npr_app_user;
+        END IF;
+
+        CREATE POLICY app_materials_insert ON materials
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                pricing_type = 'VARIABLE'
+                AND fixed_price_initialized = false
+            );
+
+        CREATE POLICY app_materials_update ON materials
+            FOR UPDATE TO npr_app_user
+            USING (true)
+            WITH CHECK (
+                fixed_price_initialized = false
+                OR EXISTS (
+                    SELECT 1 FROM users u
+                    WHERE u.id = fixed_price_initialized_by_user_id
+                      AND u.role = 'OWNER'
+                )
+            );
+    ELSE
+        CREATE POLICY app_materials_insert ON materials FOR INSERT TO npr_app_user WITH CHECK (true);
+        CREATE POLICY app_materials_update ON materials FOR UPDATE TO npr_app_user USING (true) WITH CHECK (true);
+    END IF;
+END
+$$;
 
 DROP POLICY IF EXISTS app_price_history_select ON material_price_history;
 DROP POLICY IF EXISTS app_price_history_insert ON material_price_history;

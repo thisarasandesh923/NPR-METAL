@@ -4,6 +4,7 @@ import { ApiError } from "../../api/client.ts";
 import {
   fetchMaterialActivity,
   fetchMaterialPriceHistory,
+  initializeFixedMaterialPrices,
   updateMaterialPrice,
   updateMaterialStatus,
   type FetchPriceHistoryParams,
@@ -28,10 +29,32 @@ interface StatusTarget {
   nextIsActive: boolean;
 }
 
+const POSITIVE_MONEY_REGEX = /^\d+(?:\.\d{1,2})?$/;
+
+function validatePositivePriceInput(raw: string, label: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return `${label} is required.`;
+  }
+  if (!POSITIVE_MONEY_REGEX.test(trimmed)) {
+    return `${label} must be a valid positive amount with at most 2 decimal places.`;
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0) {
+    return `${label} must be greater than Rs. 0.00.`;
+  }
+  if (num > 9_999_999_999.99) {
+    return `${label} exceeds maximum allowed amount.`;
+  }
+  return null;
+}
+
 function formatActivityActionLabel(action: string): { label: string; badgeClass: string } {
   switch (action) {
     case "CREATE_MATERIAL":
       return { label: "Material Created", badgeClass: "bg-emerald-100 text-emerald-800" };
+    case "INITIALIZE_FIXED_MATERIAL_PRICE":
+      return { label: "Fixed Price Initialized", badgeClass: "bg-purple-100 text-purple-800" };
     case "ACTIVATE_MATERIAL":
       return { label: "Material Activated", badgeClass: "bg-sky-100 text-sky-800" };
     case "DEACTIVATE_MATERIAL":
@@ -66,6 +89,13 @@ export function MaterialPricesPage() {
   const [dateTo, setDateTo] = useState("");
 
   const [editing, setEditing] = useState<EditingTarget | null>(null);
+  const [initFixedTarget, setInitFixedTarget] = useState<MaterialCatalogItem | null>(null);
+  const [initTractorPrice, setInitTractorPrice] = useState("");
+  const [initTipperPrice, setInitTipperPrice] = useState("");
+  const [initReason, setInitReason] = useState("");
+  const [activateOnInit, setActivateOnInit] = useState(false);
+  const [savingInit, setSavingInit] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
   const [statusTarget, setStatusTarget] = useState<StatusTarget | null>(null);
   const [statusReason, setStatusReason] = useState("");
   const [savingStatus, setSavingStatus] = useState(false);
@@ -184,12 +214,109 @@ export function MaterialPricesPage() {
     }
   }
 
+  function openInitFixedModal(item: MaterialCatalogItem) {
+    if (!isOwner) return;
+    const hasBothPrices =
+      Boolean(item.tractorPricePerFt3) &&
+      Boolean(item.tipperPricePerFt3) &&
+      Number(item.tractorPricePerFt3) > 0 &&
+      Number(item.tipperPricePerFt3) > 0;
+    setInitFixedTarget(item);
+    setInitTractorPrice(item.tractorPricePerFt3 ?? "");
+    setInitTipperPrice(item.tipperPricePerFt3 ?? "");
+    setActivateOnInit(!item.isActive && !hasBothPrices);
+    setInitReason(
+      hasBothPrices
+        ? "Owner confirmation of existing fixed selling prices"
+        : ""
+    );
+    setInitError(null);
+  }
+
+  async function handleConfirmInitFixed(e: React.FormEvent) {
+    e.preventDefault();
+    if (!initFixedTarget || savingInit) return;
+
+    const tractorErr = validatePositivePriceInput(
+      initTractorPrice,
+      "Tractor Price (Rs./ft³)"
+    );
+    if (tractorErr) {
+      setInitError(tractorErr);
+      return;
+    }
+
+    const tipperErr = validatePositivePriceInput(
+      initTipperPrice,
+      "Tipper Price (Rs./ft³)"
+    );
+    if (tipperErr) {
+      setInitError(tipperErr);
+      return;
+    }
+
+    const trimmedReason = initReason.trim();
+    if (trimmedReason.length < 5) {
+      setInitError("Please provide a valid initialization reason (at least 5 characters).");
+      return;
+    }
+
+    setSavingInit(true);
+    setInitError(null);
+    try {
+      const updated = await initializeFixedMaterialPrices(initFixedTarget.id, {
+        tractorPricePerFt3: initTractorPrice.trim(),
+        tipperPricePerFt3: initTipperPrice.trim(),
+        reason: trimmedReason,
+        ...(!initFixedTarget.isActive ? { activate: activateOnInit } : {}),
+        ...(initFixedTarget.version !== undefined
+          ? { expectedMaterialVersion: initFixedTarget.version }
+          : {}),
+        ...(initFixedTarget.vehiclePrices?.TRACTOR?.version !== undefined
+          ? { expectedTractorVersion: initFixedTarget.vehiclePrices.TRACTOR.version }
+          : {}),
+        ...(initFixedTarget.vehiclePrices?.TIPPER?.version !== undefined
+          ? { expectedTipperVersion: initFixedTarget.vehiclePrices.TIPPER.version }
+          : {}),
+      });
+      setNotice(
+        `Initialized fixed prices for ${updated.name} (${updated.code}): Tractor ${formatLkr(updated.tractorPricePerFt3 ?? initTractorPrice.trim())}/ft³ · Tipper ${formatLkr(updated.tipperPricePerFt3 ?? initTipperPrice.trim())}/ft³.`
+      );
+      setInitFixedTarget(null);
+      await fetchAll({
+        materialId: selectedMaterialId ? Number(selectedMaterialId) : undefined,
+        vehicleCategory: (selectedVehicleCategory as VehicleCategory | "ALL") || "ALL",
+        cashierId: cashierQuery.trim() || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+      });
+    } catch (err) {
+      setInitError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to initialize fixed material prices."
+      );
+    } finally {
+      setSavingInit(false);
+    }
+  }
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
-    if (!editing) return;
+    if (!editing || saving) return;
     if (reason.trim().length < 5) {
       setModalError("Please provide a business reason (at least 5 characters).");
       return;
+    }
+    if ((editing.material.pricingType ?? "VARIABLE") === "FIXED") {
+      const priceErr = validatePositivePriceInput(
+        newPrice,
+        `New ${editing.vehicleCategory === "TRACTOR" ? "Tractor" : "Tipper"} Price (Rs./ft³)`
+      );
+      if (priceErr) {
+        setModalError(priceErr);
+        return;
+      }
     }
     setSaving(true);
     setModalError(null);
@@ -356,6 +483,7 @@ export function MaterialPricesPage() {
               <tr>
                 <th className="px-6 py-3.5">Code</th>
                 <th className="px-6 py-3.5">Material</th>
+                <th className="px-6 py-3.5">Pricing</th>
                 <th className="px-6 py-3.5">Status</th>
                 <th className="px-6 py-3.5 text-right">Tractor Price (Rs./ft³)</th>
                 <th className="px-6 py-3.5 text-right">Tipper Price (Rs./ft³)</th>
@@ -366,23 +494,58 @@ export function MaterialPricesPage() {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-8 text-center text-slate-400">
+                  <td colSpan={8} className="px-6 py-8 text-center text-slate-400">
                     Loading materials...
                   </td>
                 </tr>
               ) : materials.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-8 text-center text-slate-400">
+                  <td colSpan={8} className="px-6 py-8 text-center text-slate-400">
                     No active materials found.
                   </td>
                 </tr>
               ) : (
-                materials.map((m) => (
+                materials.map((m) => {
+                  const isFixed = (m.pricingType ?? "VARIABLE") === "FIXED";
+                  const isFixedInitialized = Boolean(m.fixedPriceInitialized);
+                  const hasBothPositivePrices =
+                    Boolean(m.tractorPricePerFt3) &&
+                    Boolean(m.tipperPricePerFt3) &&
+                    Number(m.tractorPricePerFt3) > 0 &&
+                    Number(m.tipperPricePerFt3) > 0;
+
+                  return (
                   <tr key={m.id} className="hover:bg-slate-50/70">
                     <td className="px-6 py-4 font-mono text-xs font-bold text-slate-600">
                       {m.code}
                     </td>
                     <td className="px-6 py-4 font-bold text-[#092547]">{m.name}</td>
+                    <td className="px-6 py-4">
+                      {isFixed ? (
+                        <div className="flex flex-col items-start gap-1">
+                          <span className="inline-flex items-center rounded-full bg-purple-100 px-2.5 py-0.5 text-xs font-bold text-purple-800">
+                            Fixed Price
+                          </span>
+                          {isFixedInitialized ? (
+                            <span className="text-[11px] font-semibold text-emerald-700">
+                              Initialized
+                            </span>
+                          ) : hasBothPositivePrices ? (
+                            <span className="text-[11px] font-semibold text-amber-700">
+                              Pending Owner Confirmation
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-amber-700">
+                              Awaiting Owner Configuration
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                          Variable Price
+                        </span>
+                      )}
+                    </td>
                     <td className="px-6 py-4">
                       {m.isActive ? (
                         <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
@@ -416,7 +579,38 @@ export function MaterialPricesPage() {
                       🚜 v{m.vehiclePrices?.TRACTOR?.version ?? 1} · 🚚 v{m.vehiclePrices?.TIPPER?.version ?? 1}
                     </td>
                     <td className="px-6 py-4 text-right">
-                      {m.isActive ? (
+                      {isFixed && !isFixedInitialized ? (
+                        isOwner ? (
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openInitFixedModal(m)}
+                              className="rounded-xl bg-[#f58220] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#df7318]"
+                              aria-label={`${hasBothPositivePrices ? "Confirm Fixed Prices" : "Initialize Fixed Prices"} for ${m.name}`}
+                            >
+                              {hasBothPositivePrices
+                                ? "Confirm Fixed Prices"
+                                : "Initialize Fixed Prices"}
+                            </button>
+                            {m.isActive && (
+                              <button
+                                type="button"
+                                onClick={() => openStatusModal(m, false)}
+                                className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100"
+                                aria-label={`Deactivate ${m.name}`}
+                              >
+                                Deactivate
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800">
+                            {hasBothPositivePrices
+                              ? "Pending Owner Confirmation"
+                              : "Awaiting Owner Configuration"}
+                          </span>
+                        )
+                      ) : m.isActive ? (
                         <div className="flex flex-wrap items-center justify-end gap-2">
                           <button
                             type="button"
@@ -468,7 +662,8 @@ export function MaterialPricesPage() {
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -737,6 +932,16 @@ export function MaterialPricesPage() {
                           ? formatLkr(d.tipperPricePerFt3)
                           : "—";
                       detailSummary = `Registered active material · Tractor: ${tr}/ft³ · Tipper: ${tp}/ft³`;
+                    } else if (item.action === "INITIALIZE_FIXED_MATERIAL_PRICE") {
+                      const tr =
+                        typeof d.newTractorPrice === "string"
+                          ? formatLkr(d.newTractorPrice)
+                          : "—";
+                      const tp =
+                        typeof d.newTipperPrice === "string"
+                          ? formatLkr(d.newTipperPrice)
+                          : "—";
+                      detailSummary = `Fixed price initialized · Tractor: ${tr}/ft³ · Tipper: ${tp}/ft³${detailSummary ? ` · ${detailSummary}` : ""}`;
                     } else if (
                       item.action === "ACTIVATE_MATERIAL" ||
                       item.action === "DEACTIVATE_MATERIAL"
@@ -921,6 +1126,12 @@ export function MaterialPricesPage() {
               </div>
             )}
 
+            {(editing.material.pricingType ?? "VARIABLE") === "FIXED" && (
+              <div className="mb-4 rounded-xl border border-purple-200 bg-purple-50 p-3 text-xs font-semibold text-purple-900">
+                This change will update the current selling price for future invoices and will be recorded in the audit history.
+              </div>
+            )}
+
             {modalError && (
               <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
                 {modalError}
@@ -1092,6 +1303,168 @@ export function MaterialPricesPage() {
                   : statusTarget.nextIsActive
                   ? "Confirm Activate"
                   : "Confirm Deactivate"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {isOwner && initFixedTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Initialize Fixed Prices for ${initFixedTarget.name}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#092547]/55 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleConfirmInitFixed}
+            noValidate
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-purple-700">
+                  Owner Fixed-Price Control
+                </p>
+                <h3 className="mt-0.5 text-lg font-extrabold text-[#092547]">
+                  {initFixedTarget.tractorPricePerFt3 && initFixedTarget.tipperPricePerFt3
+                    ? `Confirm Fixed Prices — ${initFixedTarget.name}`
+                    : `Initialize Fixed Prices — ${initFixedTarget.name}`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={savingInit}
+                onClick={() => setInitFixedTarget(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 disabled:opacity-50"
+                aria-label="Close initialize modal"
+              >
+                <Icon name="close" className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mb-4 rounded-xl border border-purple-200 bg-purple-50 p-3 text-xs text-purple-900">
+              Set the standing Tractor and Tipper prices per ft³ for <strong>{initFixedTarget.name}</strong> ({initFixedTarget.code}). Once initialized by Owner, both Owner and Cashiers can update future prices with a mandatory audit reason.
+            </div>
+
+            {initError && (
+              <div
+                role="alert"
+                className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700"
+              >
+                {initError}
+              </div>
+            )}
+
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor="init-tractor-price"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
+                    Tractor Price (Rs./ft³) *
+                  </label>
+                  <input
+                    id="init-tractor-price"
+                    name="initTractorPricePerFt3"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    disabled={savingInit}
+                    placeholder="0.00"
+                    value={initTractorPrice}
+                    onChange={(e) => setInitTractorPrice(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold text-[#092547]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="init-tipper-price"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
+                    Tipper Price (Rs./ft³) *
+                  </label>
+                  <input
+                    id="init-tipper-price"
+                    name="initTipperPricePerFt3"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    disabled={savingInit}
+                    placeholder="0.00"
+                    value={initTipperPrice}
+                    onChange={(e) => setInitTipperPrice(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold text-[#092547]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="init-fixed-reason"
+                  className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                >
+                  Initialization Reason (Required) *
+                </label>
+                <textarea
+                  id="init-fixed-reason"
+                  name="initFixedReason"
+                  rows={3}
+                  required
+                  minLength={5}
+                  disabled={savingInit}
+                  placeholder="e.g., Initial fixed selling prices approved by Owner"
+                  value={initReason}
+                  onChange={(e) => setInitReason(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-[#092547]"
+                />
+              </div>
+
+              {!initFixedTarget.isActive && (
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    id="init-activate-checkbox"
+                    type="checkbox"
+                    disabled={savingInit}
+                    checked={activateOnInit}
+                    onChange={(e) => setActivateOnInit(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-[#f58220] focus:ring-[#f58220]"
+                  />
+                  <label
+                    htmlFor="init-activate-checkbox"
+                    className="text-xs font-bold text-[#092547]"
+                  >
+                    Activate material for billing upon initialization
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setInitFixedTarget(null)}
+                disabled={savingInit}
+                className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingInit}
+                className="rounded-xl bg-[#f58220] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#df7318] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {savingInit
+                  ? "Saving..."
+                  : !initFixedTarget.isActive && activateOnInit
+                  ? "Initialize & Activate"
+                  : initFixedTarget.tractorPricePerFt3 && initFixedTarget.tipperPricePerFt3
+                  ? "Confirm Fixed Prices"
+                  : "Initialize Fixed Prices"}
               </button>
             </div>
           </form>

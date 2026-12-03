@@ -88,6 +88,11 @@ describe("Operations, Approvals, Payroll, Reports & Payment Adjustments — PG 1
       [`OPS34_${suffix}`, `3/4" Aggregate ${suffix}`]
     );
     materialId = matRes.rows[0].id;
+    await adminPool.query(
+      `INSERT INTO public.material_vehicle_prices (material_id, vehicle_category, price_per_ft3, version)
+       VALUES ($1, 'TRACTOR', 12000.00, 1), ($1, 'TIPPER', 11500.00, 1)`,
+      [materialId]
+    );
 
     const appUrl = new URL(TEST_URL);
     appUrl.username = "npr_app_user";
@@ -150,13 +155,14 @@ describe("Operations, Approvals, Payroll, Reports & Payment Adjustments — PG 1
     });
   }
 
-  it("enforces Owner-only material price updates with snapshot preservation and version locking", async () => {
+  it("updates vehicle-specific variable material prices with snapshot preservation, version locking, and Owner-only audit visibility", async () => {
     const invRes = await api(cashierCookie, "POST", "/api/invoices", {
       customer: {
         name: "Colombo Builders",
         phone: "0771112233",
         location: "Kadawatha",
       },
+      vehicleCategory: "TRACTOR",
       items: [{ materialId, quantity: "2.000" }],
       hasTransport: false,
       transportFee: "0.00",
@@ -171,45 +177,74 @@ describe("Operations, Approvals, Payroll, Reports & Payment Adjustments — PG 1
     paymentId = invData.data.invoice.payments[0].id;
     assert.equal(invData.data.invoice.grandTotal, "24000.00");
 
-    // Cashier is denied updating material prices
-    const denied = await api(cashierCookie, "PUT", `/api/materials/${materialId}/price`, {
+    // Cashier is denied accessing Owner-only price & material activity audit logs
+    const deniedHist = await api(cashierCookie, "GET", `/api/materials/price-history?materialId=${materialId}`);
+    assert.equal(deniedHist.status, 403);
+    const deniedActivity = await api(cashierCookie, "GET", `/api/materials/activity?materialId=${materialId}`);
+    assert.equal(deniedActivity.status, 403);
+
+    // Approved Cashier workflow: Cashier CAN update ordinary variable TRACTOR price immediately; TIPPER stays unchanged
+    const cashierEdit = await api(cashierCookie, "PUT", `/api/materials/${materialId}/price`, {
+      vehicleCategory: "TRACTOR",
       newPrice: "13000.00",
-      reason: "Unauthorized price bump attempt",
+      reason: "Quarry market rate adjustment by cashier",
       expectedVersion: 1,
     });
-    assert.equal(denied.status, 403);
+    assert.equal(cashierEdit.status, 200);
+    const cashierEditJson = (await cashierEdit.json()) as {
+      data: {
+        material: {
+          tractorPricePerFt3: string;
+          tipperPricePerFt3: string;
+          vehiclePrices: { TRACTOR: { version: number }; TIPPER: { version: number } };
+        };
+      };
+    };
+    assert.equal(cashierEditJson.data.material.tractorPricePerFt3, "13000.00");
+    assert.equal(cashierEditJson.data.material.tipperPricePerFt3, "11500.00");
+    assert.equal(cashierEditJson.data.material.vehiclePrices.TRACTOR.version, 2);
 
-    // Owner updates price
+    // Owner updates TRACTOR price with current expectedVersion
     const ok = await api(ownerCookie, "PUT", `/api/materials/${materialId}/price`, {
+      vehicleCategory: "TRACTOR",
       newPrice: "13500.00",
       reason: "Quarry diesel & transport rate increase",
-      expectedVersion: 1,
+      expectedVersion: 2,
     });
     assert.equal(ok.status, 200);
     const okJson = (await ok.json()) as {
-      data: { material: { currentUnitPrice: string; version: number } };
+      data: {
+        material: {
+          tractorPricePerFt3: string;
+          tipperPricePerFt3: string;
+          vehiclePrices: { TRACTOR: { version: number } };
+        };
+      };
     };
-    assert.equal(okJson.data.material.currentUnitPrice, "13500.00");
-    assert.equal(okJson.data.material.version, 2);
+    assert.equal(okJson.data.material.tractorPricePerFt3, "13500.00");
+    assert.equal(okJson.data.material.tipperPricePerFt3, "11500.00");
+    assert.equal(okJson.data.material.vehiclePrices.TRACTOR.version, 3);
 
     // Stale optimistic lock rejected
     const stale = await api(ownerCookie, "PUT", `/api/materials/${materialId}/price`, {
+      vehicleCategory: "TRACTOR",
       newPrice: "14000.00",
       reason: "Stale concurrent edit test",
       expectedVersion: 1,
     });
     assert.equal(stale.status, 409);
 
-    // Price history visible to Owner
+    // Vehicle price history visible to Owner
     const histRes = await api(
       ownerCookie,
       "GET",
-      `/api/materials/price-history?materialId=${materialId}`
+      `/api/materials/price-history?materialId=${materialId}&vehicleCategory=ALL`
     );
     assert.equal(histRes.status, 200);
     const histJson = (await histRes.json()) as {
       data: { history: Array<{ newPrice: string }> };
     };
+    assert.ok(histJson.data.history.some((h) => h.newPrice === "13000.00"));
     assert.ok(histJson.data.history.some((h) => h.newPrice === "13500.00"));
 
     // Historical invoice stays pinned at Rs. 24,000.00
@@ -444,13 +479,35 @@ describe("Operations, Approvals, Payroll, Reports & Payment Adjustments — PG 1
       assert.equal(res.status, 200, `Expected Cashier to have read access to ${path}`);
     }
 
-    // Phase 2: Cashier is STRICTLY BLOCKED (403) on privileged Owner endpoints
+    // Approved Validation Check: Invalid/empty payload on POST /api/payroll/periods returns 400
+    const invalidPeriodRes = await api(cashierCookie, "POST", "/api/payroll/periods", {});
+    assert.equal(invalidPeriodRes.status, 400);
+
+    // Approved Migration 013 Capability: Cashier CAN create a valid payroll period and it persists
+    const cashierPeriodRes = await api(cashierCookie, "POST", "/api/payroll/periods", {
+      periodLabel: `Oct 1-15 ${suffix}`,
+      startDate: "2026-10-01",
+      endDate: "2026-10-15",
+    });
+    assert.equal(cashierPeriodRes.status, 201);
+    const cashierCreatedPeriodId = (
+      (await cashierPeriodRes.json()) as { data: { period: { id: number; periodLabel: string } } }
+    ).data.period.id;
+    const listedPeriodsRes = await api(cashierCookie, "GET", "/api/payroll/periods");
+    assert.equal(listedPeriodsRes.status, 200);
+    const listedPeriodsJson = (await listedPeriodsRes.json()) as {
+      data: { periods: Array<{ id: number }> };
+    };
+    assert.ok(listedPeriodsJson.data.periods.some((p) => p.id === cashierCreatedPeriodId));
+
+    // Cashier is STRICTLY BLOCKED (403) on privileged Owner endpoints
     for (const [method, path] of [
-      ["POST", "/api/payroll/periods"],
       ["POST", "/api/payroll/periods/1/prepare"],
       ["PUT", "/api/payroll/entries/1"],
       ["POST", "/api/payroll/entries/1/approve"],
-      ["POST", "/api/payroll/entries/1/payments"],
+      ["PUT", "/api/payroll/entries/1/approved-salary"],
+      ["POST", "/api/payroll/payments/1/adjust"],
+      ["GET", "/api/payroll/salary-history"],
       ["GET", "/api/payroll/payments"],
       ["GET", "/api/payroll/compensation/history"],
       ["GET", "/api/approvals/pending"],

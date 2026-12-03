@@ -114,3 +114,16 @@ Migrations live exclusively under `database/migrations/` and are managed via `no
   - `users` updates are restricted strictly to non-role columns (`password_hash`, `full_name`, `is_active`, `updated_at`), preventing runtime privilege escalation.
   - `invoices` updates are restricted strictly to finalization/cancellation columns (`subtotal`, `grand_total`, `status`, `issued_at`) guarded by lifecycle triggers.
   - Cannot `ALTER TABLE` or `DISABLE TRIGGER`.
+
+---
+
+## 7. Vehicle & Fixed Material Pricing Governance (`015`, `018`, `019`)
+
+- **Per-Vehicle Pricing (`material_vehicle_prices`):** Each material maintains independent `TRACTOR` and `TIPPER` `price_per_ft3` (`NUMERIC(12, 2)`, nullable while unconfigured) and optimistic `version` columns, tracked append-only in `material_vehicle_price_history`.
+- **Pricing Classification (`019_fixed_material_pricing.sql`):**
+  - `materials.pricing_type` (`'VARIABLE'` default | `'FIXED'`), `fixed_price_initialized` (`BOOLEAN`), `fixed_price_initialized_by_user_id` (`UUID`), and `fixed_price_initialized_at` (`TIMESTAMPTZ`).
+  - `chk_materials_fixed_init_consistency` prevents inconsistent `VARIABLE` / `FIXED` initialization metadata.
+  - `enforce_fixed_material_security()` (`BEFORE INSERT OR UPDATE ON materials`) verifies that transitioning `fixed_price_initialized` to `true` is authorized strictly by an active `'OWNER'` after both `TRACTOR` and `TIPPER` `price_per_ft3 > 0.00` exist, makes `pricing_type`, `fixed_price_initialized = true`, `fixed_price_initialized_by_user_id`, and `fixed_price_initialized_at` immutable once set, and blocks activating unconfigured/uninitialized `FIXED` materials.
+  - **Existing Data Preservation:** Migration `019` classifies canonical `'6X9'` as `'FIXED'` (`fixed_price_initialized = false`) without modifying its ID, prices, version, or active sales status (and initializing/confirming `6X9` preserves its existing `is_active` state unless activation is explicitly requested), and registers `'METAL_GREY'` (`'Metal Grey'`) as `'FIXED'`, inactive, uninitialized, with `NULL` vehicle prices.
+  - **Least-Privilege Runtime Controls & Shared DB Role Boundary:** `npr_app_user` lacks `UPDATE (pricing_type)` privileges, and RLS `app_materials_insert` restricts runtime inserts strictly to `pricing_type = 'VARIABLE' AND fixed_price_initialized = false`. Because the backend connects through a single shared database runtime role (`npr_app_user`), PostgreSQL cannot independently verify which HTTP session issued a SQL statement; therefore, authenticated actor binding (`req.auth.user.id`) and per-endpoint `OWNER`/`CASHIER` RBAC are enforced by the Express API layer before opening transactions, while PostgreSQL triggers/RLS enforce structural invariants, active-`OWNER` initialization references, and append-only audit guarantees.
+  - **Migration Dependencies & Rollout Order:** Apply migrations strictly sequentially (`001`–`018` -> `019`), followed by `database/scripts/apply_runtime_role_policies.sql` if role policies are re-applied. See [fixed-pricing-production-rollout-plan.md](./fixed-pricing-production-rollout-plan.md).

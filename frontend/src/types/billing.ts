@@ -1,5 +1,7 @@
 export type VehicleCategory = "TRACTOR" | "TIPPER";
 
+export type MaterialPricingType = "VARIABLE" | "FIXED";
+
 export interface MaterialVehiclePriceDto {
   vehicleCategory: VehicleCategory;
   pricePerFt3: string | null;
@@ -14,6 +16,10 @@ export interface MaterialCatalogItem {
   unit: string;
   currentUnitPrice: string;
   isActive: boolean;
+  pricingType?: MaterialPricingType;
+  fixedPriceInitialized?: boolean;
+  fixedPriceInitializedByUserId?: string | null;
+  fixedPriceInitializedAt?: string | null;
   version?: number;
   updatedAt?: string;
   vehiclePrices?: Record<VehicleCategory, MaterialVehiclePriceDto | null>;

@@ -280,6 +280,12 @@ export class InvoicesService {
           2,
           "Material unit price"
         );
+        const isFixedMaterial = (mat.pricing_type ?? "VARIABLE") === "FIXED";
+        if (isFixedMaterial && unitPriceCents <= 0n) {
+          throw new ValidationError(
+            `Material "${mat.name}" must have a positive unit selling price configured for ${input.vehicleCategory}.`
+          );
+        }
         if (unitPriceCents < 0n) {
           throw new ValidationError(
             `Material "${mat.name}" unit price cannot be negative.`

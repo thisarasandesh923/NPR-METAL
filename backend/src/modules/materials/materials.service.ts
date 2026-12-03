@@ -9,6 +9,7 @@ import { formatScaledDecimal, parseScaledDecimal } from "../../utils/money.js";
 import { insertAuthAuditLog } from "../auth/auth.repository.js";
 import {
   findMaterialByCodeInsensitive,
+  findMaterialByNameInsensitive,
   insertMaterialPriceHistory,
   insertMaterialRow,
   insertMaterialVehiclePriceHistory,
@@ -20,12 +21,15 @@ import {
   listMaterialVehiclePriceHistory,
   lockMaterialById,
   lockMaterialVehiclePrice,
+  lockMaterialVehiclePricesForMaterial,
+  markFixedMaterialInitialized,
   setMaterialActiveStatus,
   updateMaterialPriceRow,
   updateMaterialVehiclePriceRow,
 } from "./materials.repository.js";
 import type {
   CreateMaterialInput,
+  InitializeFixedMaterialInput,
   MaterialActivityDto,
   MaterialActivityFilters,
   MaterialCatalogItem,
@@ -37,6 +41,20 @@ import type {
   UpdateMaterialStatusInput,
   VehicleCategory,
 } from "./materials.types.js";
+
+function validateReasonText(raw: unknown, fieldLabel = "Reason"): string {
+  if (typeof raw !== "string") {
+    throw new ValidationError(`${fieldLabel} is required.`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length < 5) {
+    throw new ValidationError(`${fieldLabel} must be at least 5 characters.`);
+  }
+  if (trimmed.length > 500) {
+    throw new ValidationError(`${fieldLabel} must be at most 500 characters.`);
+  }
+  return trimmed;
+}
 
 function parsePositivePriceStr(raw: string | number, fieldLabel: string): string {
   let cents: bigint;
@@ -105,6 +123,14 @@ function mapMaterialRow(row: MaterialRow): MaterialCatalogItem {
     unit: row.unit,
     currentUnitPrice: row.current_unit_price,
     isActive: row.is_active,
+    pricingType: row.pricing_type ?? "VARIABLE",
+    fixedPriceInitialized: Boolean(row.fixed_price_initialized ?? false),
+    fixedPriceInitializedByUserId: row.fixed_price_initialized_by_user_id ?? null,
+    fixedPriceInitializedAt: row.fixed_price_initialized_at
+      ? row.fixed_price_initialized_at instanceof Date
+        ? row.fixed_price_initialized_at.toISOString()
+        : String(row.fixed_price_initialized_at)
+      : null,
     version: row.version,
     updatedAt: row.updated_at.toISOString(),
     vehiclePrices: {
@@ -189,6 +215,16 @@ export class MaterialsService {
           `Material code "${code}" already exists (${duplicate.name}).`,
           "DUPLICATE_MATERIAL_CODE"
         );
+      }
+
+      if (name.toLowerCase() === "metal grey") {
+        const duplicateName = await findMaterialByNameInsensitive(client, name);
+        if (duplicateName) {
+          throw new ConflictError(
+            `Material "${duplicateName.name}" already exists (${duplicateName.code}).`,
+            "DUPLICATE_MATERIAL_NAME"
+          );
+        }
       }
 
       const created = await insertMaterialRow(client, {
@@ -276,6 +312,15 @@ export class MaterialsService {
         unit: created.unit,
         currentUnitPrice: created.current_unit_price,
         isActive: created.is_active,
+        pricingType: created.pricing_type ?? "VARIABLE",
+        fixedPriceInitialized: Boolean(created.fixed_price_initialized ?? false),
+        fixedPriceInitializedByUserId:
+          created.fixed_price_initialized_by_user_id ?? null,
+        fixedPriceInitializedAt: created.fixed_price_initialized_at
+          ? created.fixed_price_initialized_at instanceof Date
+            ? created.fixed_price_initialized_at.toISOString()
+            : String(created.fixed_price_initialized_at)
+          : null,
         version: created.version,
         updatedAt: created.updated_at.toISOString(),
         vehiclePrices: {
@@ -348,6 +393,259 @@ export class MaterialsService {
       createdAt: row.created_at.toISOString(),
       vehicleCategory: row.vehicle_category ?? null,
     }));
+  }
+
+  async initializeFixedMaterial(
+    input: InitializeFixedMaterialInput,
+    actor: {
+      userId?: string;
+      ownerUserId?: string;
+      username?: string;
+      role?: string;
+      ipAddress: string;
+    }
+  ): Promise<MaterialCatalogItem> {
+    if (actor.role !== "OWNER") {
+      throw new ForbiddenError(
+        "Only Owner accounts are permitted to initialize fixed material prices."
+      );
+    }
+
+    const actorUserId = actor.userId ?? actor.ownerUserId;
+    if (!actorUserId) {
+      throw new ValidationError("User identifier is required.");
+    }
+
+    const tractorPriceStr = parsePositivePriceStr(
+      input.tractorPricePerFt3,
+      "Tractor price (Rs./ft³)"
+    );
+    const tipperPriceStr = parsePositivePriceStr(
+      input.tipperPricePerFt3,
+      "Tipper price (Rs./ft³)"
+    );
+    const reason = validateReasonText(input.reason, "Initialization reason");
+
+    const client = await this.pool.connect();
+    let inTx = false;
+    try {
+      await client.query("BEGIN");
+      inTx = true;
+
+      const current = await lockMaterialById(client, input.materialId);
+      if (!current) {
+        throw new NotFoundError("Material not found.");
+      }
+
+      if ((current.pricing_type ?? "VARIABLE") !== "FIXED") {
+        throw new ValidationError(
+          "Only FIXED pricing materials can use fixed-price initialization."
+        );
+      }
+
+      if (current.fixed_price_initialized) {
+        throw new ConflictError(
+          "Fixed pricing has already been initialized for this material. Use standard price edits to update rates.",
+          "FIXED_PRICE_ALREADY_INITIALIZED"
+        );
+      }
+
+      if (
+        input.expectedMaterialVersion !== undefined &&
+        current.version !== input.expectedMaterialVersion
+      ) {
+        throw new ConflictError(
+          "This material was modified by another session. Reload the catalog before initializing fixed prices.",
+          "VERSION_CONFLICT"
+        );
+      }
+
+      const existingRows = await lockMaterialVehiclePricesForMaterial(
+        client,
+        current.id
+      );
+      const existingTractor = existingRows.find(
+        (r) => r.vehicle_category === "TRACTOR"
+      );
+      const existingTipper = existingRows.find(
+        (r) => r.vehicle_category === "TIPPER"
+      );
+
+      if (
+        input.expectedTractorVersion !== undefined &&
+        existingTractor &&
+        existingTractor.version !== input.expectedTractorVersion
+      ) {
+        throw new ConflictError(
+          "Tractor price version changed in another session. Reload latest prices before initializing.",
+          "VERSION_CONFLICT"
+        );
+      }
+      if (
+        input.expectedTipperVersion !== undefined &&
+        existingTipper &&
+        existingTipper.version !== input.expectedTipperVersion
+      ) {
+        throw new ConflictError(
+          "Tipper price version changed in another session. Reload latest prices before initializing.",
+          "VERSION_CONFLICT"
+        );
+      }
+
+      const updatedTractor = existingTractor
+        ? await updateMaterialVehiclePriceRow(client, {
+            materialId: current.id,
+            vehicleCategory: "TRACTOR",
+            newPrice: tractorPriceStr,
+            expectedVersion: existingTractor.version,
+          })
+        : await insertMaterialVehiclePriceRow(client, {
+            materialId: current.id,
+            vehicleCategory: "TRACTOR",
+            pricePerFt3: tractorPriceStr,
+          });
+
+      if (!updatedTractor) {
+        throw new ConflictError(
+          "Concurrent Tractor price update detected during initialization.",
+          "VERSION_CONFLICT"
+        );
+      }
+
+      const updatedTipper = existingTipper
+        ? await updateMaterialVehiclePriceRow(client, {
+            materialId: current.id,
+            vehicleCategory: "TIPPER",
+            newPrice: tipperPriceStr,
+            expectedVersion: existingTipper.version,
+          })
+        : await insertMaterialVehiclePriceRow(client, {
+            materialId: current.id,
+            vehicleCategory: "TIPPER",
+            pricePerFt3: tipperPriceStr,
+          });
+
+      if (!updatedTipper) {
+        throw new ConflictError(
+          "Concurrent Tipper price update detected during initialization.",
+          "VERSION_CONFLICT"
+        );
+      }
+
+      // Preserve existing activation status unless Owner explicitly requests activation.
+      const targetIsActive =
+        input.activate === true ? true : Boolean(current.is_active);
+
+      const initializedMaterial = await markFixedMaterialInitialized(client, {
+        materialId: current.id,
+        ownerUserId: actorUserId,
+        expectedMaterialVersion: current.version,
+        isActive: targetIsActive,
+      });
+
+      if (!initializedMaterial) {
+        throw new ConflictError(
+          "Concurrent material update detected during fixed-price initialization.",
+          "VERSION_CONFLICT"
+        );
+      }
+
+      await insertMaterialVehiclePriceHistory(client, {
+        materialId: current.id,
+        vehicleCategory: "TRACTOR",
+        oldPrice: existingTractor?.price_per_ft3 ?? null,
+        newPrice: tractorPriceStr,
+        oldVersion: existingTractor?.version ?? null,
+        newVersion: updatedTractor.version,
+        changedByUserId: actorUserId,
+        reason,
+      });
+
+      await insertMaterialVehiclePriceHistory(client, {
+        materialId: current.id,
+        vehicleCategory: "TIPPER",
+        oldPrice: existingTipper?.price_per_ft3 ?? null,
+        newPrice: tipperPriceStr,
+        oldVersion: existingTipper?.version ?? null,
+        newVersion: updatedTipper.version,
+        changedByUserId: actorUserId,
+        reason,
+      });
+
+      await insertAuthAuditLog(client, {
+        userId: actorUserId,
+        action: "INITIALIZE_FIXED_MATERIAL_PRICE",
+        entityType: "MATERIAL",
+        entityId: String(current.id),
+        details: {
+          materialId: current.id,
+          materialCode: current.code,
+          materialName: current.name,
+          pricingType: "FIXED",
+          oldIsActive: current.is_active,
+          newIsActive: targetIsActive,
+          oldTractorPrice: existingTractor?.price_per_ft3 ?? null,
+          newTractorPrice: tractorPriceStr,
+          oldTractorVersion: existingTractor?.version ?? null,
+          newTractorVersion: updatedTractor.version,
+          oldTipperPrice: existingTipper?.price_per_ft3 ?? null,
+          newTipperPrice: tipperPriceStr,
+          oldTipperVersion: existingTipper?.version ?? null,
+          newTipperVersion: updatedTipper.version,
+          reason,
+          actorUsername: actor.username ?? null,
+          actorRole: actor.role ?? null,
+        },
+        ipAddress: actor.ipAddress,
+      });
+
+      await client.query("COMMIT");
+      inTx = false;
+
+      let target: MaterialCatalogItem | null = null;
+      try {
+        const rows = await listMaterials(client, true);
+        const found = rows.find((r) => r.id === current.id);
+        if (found) {
+          target = mapMaterialRow(found);
+        }
+      } catch {
+        // Fallback for unit test mocks
+      }
+
+      if (!target) {
+        const tractorDto: MaterialVehiclePriceDto = {
+          vehicleCategory: "TRACTOR",
+          pricePerFt3: updatedTractor.price_per_ft3,
+          version: updatedTractor.version,
+          updatedAt: updatedTractor.updated_at.toISOString(),
+        };
+        const tipperDto: MaterialVehiclePriceDto = {
+          vehicleCategory: "TIPPER",
+          pricePerFt3: updatedTipper.price_per_ft3,
+          version: updatedTipper.version,
+          updatedAt: updatedTipper.updated_at.toISOString(),
+        };
+        target = {
+          ...mapMaterialRow(initializedMaterial),
+          vehiclePrices: {
+            TRACTOR: tractorDto,
+            TIPPER: tipperDto,
+          },
+          tractorPricePerFt3: tractorDto.pricePerFt3,
+          tipperPricePerFt3: tipperDto.pricePerFt3,
+        };
+      }
+
+      return target;
+    } catch (err) {
+      if (inTx) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async getMaterialActivity(
@@ -447,6 +745,39 @@ export class MaterialsService {
         );
       }
 
+      if (input.isActive && (current.pricing_type ?? "VARIABLE") === "FIXED") {
+        if (!current.fixed_price_initialized) {
+          throw new ValidationError(
+            "Cannot activate a fixed-price material until the Owner initializes valid Tractor and Tipper prices."
+          );
+        }
+
+        const vehicleRows = await lockMaterialVehiclePricesForMaterial(
+          client,
+          current.id
+        );
+        const tractorRow = vehicleRows.find(
+          (r) => r.vehicle_category === "TRACTOR"
+        );
+        const tipperRow = vehicleRows.find(
+          (r) => r.vehicle_category === "TIPPER"
+        );
+        const hasValidTractor =
+          tractorRow?.price_per_ft3 !== null &&
+          tractorRow?.price_per_ft3 !== undefined &&
+          parseScaledDecimal(tractorRow.price_per_ft3, 2, "Tractor price") > 0n;
+        const hasValidTipper =
+          tipperRow?.price_per_ft3 !== null &&
+          tipperRow?.price_per_ft3 !== undefined &&
+          parseScaledDecimal(tipperRow.price_per_ft3, 2, "Tipper price") > 0n;
+
+        if (!hasValidTractor || !hasValidTipper) {
+          throw new ValidationError(
+            "Cannot activate a fixed-price material without valid positive Tractor and Tipper prices."
+          );
+        }
+      }
+
       const updated = await setMaterialActiveStatus(
         client,
         current.id,
@@ -530,6 +861,7 @@ export class MaterialsService {
     }
 
     // Legacy price update (materials.current_unit_price)
+    const reason = validateReasonText(input.reason, "Price change reason");
     let newPriceCents: bigint;
     try {
       newPriceCents = parseScaledDecimal(input.newPrice, 2, "Selling price");
@@ -563,6 +895,17 @@ export class MaterialsService {
       const current = await lockMaterialById(client, input.materialId);
       if (!current) {
         throw new NotFoundError("Material not found.");
+      }
+
+      if ((current.pricing_type ?? "VARIABLE") === "FIXED") {
+        if (!current.fixed_price_initialized && actor.role !== "OWNER") {
+          throw new ForbiddenError(
+            "Fixed pricing must be initialized or confirmed by the Owner before Cashiers can modify it."
+          );
+        }
+        throw new ValidationError(
+          "Fixed-price materials cannot use legacy price updates. Update Tractor or Tipper ft³ prices specifically."
+        );
       }
 
       if (current.version !== input.expectedVersion) {
@@ -615,7 +958,7 @@ export class MaterialsService {
         oldPrice: current.current_unit_price,
         newPrice: newPriceStr,
         changedByUserId: actorUserId,
-        reason: input.reason.trim(),
+        reason,
       });
 
       await insertAuthAuditLog(client, {
@@ -630,7 +973,7 @@ export class MaterialsService {
           newPrice: newPriceStr,
           oldIsActive: current.is_active,
           newIsActive: targetIsActive,
-          reason: input.reason.trim(),
+          reason,
           actorUsername: actor.username ?? null,
           actorRole: actor.role ?? null,
         },
@@ -667,6 +1010,7 @@ export class MaterialsService {
       ipAddress: string;
     }
   ): Promise<MaterialCatalogItem> {
+    const reason = validateReasonText(input.reason, "Price change reason");
     let newPriceCents: bigint;
     try {
       newPriceCents = parseScaledDecimal(input.newPrice, 2, "Selling price");
@@ -721,6 +1065,19 @@ export class MaterialsService {
         );
       }
 
+      const pricingType = current.material_pricing_type ?? "VARIABLE";
+      const fixedInitialized = Boolean(current.material_fixed_price_initialized);
+      if (pricingType === "FIXED" && !fixedInitialized) {
+        if (actor.role !== "OWNER") {
+          throw new ForbiddenError(
+            "Fixed pricing must be initialized or confirmed by the Owner before Cashiers can modify it."
+          );
+        }
+        throw new ValidationError(
+          "Please complete Owner fixed-price initialization for both Tractor and Tipper before editing individual fixed prices."
+        );
+      }
+
       const targetIsActive: boolean =
         input.isActive !== undefined ? input.isActive : Boolean(current.material_is_active);
 
@@ -766,7 +1123,7 @@ export class MaterialsService {
         oldVersion: current.version,
         newVersion: updated.version,
         changedByUserId: actorUserId,
-        reason: input.reason.trim(),
+        reason,
       });
 
       await insertAuthAuditLog(client, {
@@ -778,6 +1135,7 @@ export class MaterialsService {
           materialId: input.materialId,
           materialCode: current.material_code,
           materialName: current.material_name,
+          pricingType,
           vehicleCategory: input.vehicleCategory,
           oldPrice: current.price_per_ft3,
           newPrice: newPriceStr,
@@ -785,7 +1143,7 @@ export class MaterialsService {
           newIsActive: targetIsActive,
           oldVersion: current.version,
           newVersion: updated.version,
-          reason: input.reason.trim(),
+          reason,
           actorUsername: actor.username ?? null,
           actorRole: actor.role ?? null,
         },
@@ -815,6 +1173,10 @@ export class MaterialsService {
           unit: "m³",
           currentUnitPrice: "0.00",
           isActive: targetIsActive,
+          pricingType,
+          fixedPriceInitialized: fixedInitialized,
+          fixedPriceInitializedByUserId: null,
+          fixedPriceInitializedAt: null,
           version: updated.version,
           updatedAt: updated.updated_at.toISOString(),
           vehiclePrices: {
