@@ -123,6 +123,27 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
     assert.match(sql, /enforce_fixed_material_security/i);
     assert.doesNotMatch(sql, /DISABLE ROW LEVEL SECURITY/i);
     assert.doesNotMatch(sql, /GRANT\s+UPDATE\s*\([^)]*pricing_type/i);
+
+    const migration020Path = path.resolve(
+      __dirname,
+      "../../../database/migrations/020_fixed_pricing_rls_lifecycle.sql"
+    );
+    const sql020 = await readFile(migration020Path, "utf8");
+    assert.match(sql020, /--\s*Up Migration/i);
+    assert.doesNotMatch(sql020, /--\s*Down Migration/i);
+    assert.match(sql020, /CREATE POLICY app_materials_update ON public\.materials/i);
+    assert.doesNotMatch(sql020, /u\.role\s*=\s*'OWNER'/i);
+    assert.doesNotMatch(sql020, /\bGRANT\b/i);
+
+    const policiesPath = path.resolve(
+      __dirname,
+      "../../../database/scripts/apply_runtime_role_policies.sql"
+    );
+    const policiesSql = await readFile(policiesPath, "utf8");
+    assert.doesNotMatch(
+      policiesSql,
+      /CREATE POLICY app_materials_update ON materials[^;]*?u\.role\s*=\s*'OWNER'/i
+    );
   });
 
   it("2. Rejects CASHIER (403) and unauthenticated (401) attempts on POST /api/materials/:id/initialize-fixed-price", async () => {

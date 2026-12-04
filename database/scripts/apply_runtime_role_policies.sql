@@ -264,7 +264,6 @@ BEGIN
                 OR EXISTS (
                     SELECT 1 FROM users u
                     WHERE u.id = fixed_price_initialized_by_user_id
-                      AND u.role = 'OWNER'
                 )
             );
     ELSE

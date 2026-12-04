@@ -81,7 +81,7 @@ function getVerifiedLocalTestUrl(): { testUrl: string; expectedUser: string } {
 async function main(): Promise<void> {
   const { testUrl, expectedUser } = getVerifiedLocalTestUrl();
 
-  console.log(`Applying migrations 001-019 to isolated test database: ${testUrl.replace(/:[^:@]+@/, ":***@")}`);
+  console.log(`Applying migrations 001-020 to isolated test database: ${testUrl.replace(/:[^:@]+@/, ":***@")}`);
 
   // Ensure npr_app_user role exists prior to running migrations with RLS policies granting to it
   const { Client } = await import("pg");
@@ -149,7 +149,7 @@ async function main(): Promise<void> {
     verbose: true,
   });
 
-  console.log("Isolated test database migrations 001-019 successfully applied!");
+  console.log("Isolated test database migrations 001-020 successfully applied!");
 }
 
 main().catch((error: unknown) => {

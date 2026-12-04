@@ -275,3 +275,64 @@ export function getMigrationDatabaseUrl(
 
   return fallbackUrl;
 }
+
+export const DEFAULT_MIGRATION_LOCK_TIMEOUT_MS = 5000;
+export const DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS = 30000;
+export const MIN_MIGRATION_LOCK_TIMEOUT_MS = 100;
+export const MAX_MIGRATION_LOCK_TIMEOUT_MS = 60000;
+export const MIN_MIGRATION_STATEMENT_TIMEOUT_MS = 500;
+export const MAX_MIGRATION_STATEMENT_TIMEOUT_MS = 300000;
+
+function parseBoundedTimeoutMs(
+  rawValue: string | undefined,
+  envVarName: string,
+  defaultMs: number,
+  minMs: number,
+  maxMs: number
+): number {
+  if (rawValue === undefined || rawValue.trim() === "") {
+    return defaultMs;
+  }
+  const trimmed = rawValue.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `${envVarName} must be a positive integer in milliseconds between ${minMs} and ${maxMs} (got "${trimmed}").`
+    );
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < minMs || parsed > maxMs) {
+    throw new Error(
+      `${envVarName} must be between ${minMs}ms and ${maxMs}ms so migrations remain bounded and never wait indefinitely (got ${trimmed}).`
+    );
+  }
+  return parsed;
+}
+
+/**
+ * Resolves validated, bounded lock_timeout and statement_timeout settings applied
+ * exclusively to the privileged schema migration session (never runtime pool).
+ */
+export function getMigrationTimeouts(
+  env: NodeJS.ProcessEnv = process.env
+): { lockTimeoutMs: number; statementTimeoutMs: number } {
+  const lockTimeoutMs = parseBoundedTimeoutMs(
+    env.MIGRATION_LOCK_TIMEOUT_MS,
+    "MIGRATION_LOCK_TIMEOUT_MS",
+    DEFAULT_MIGRATION_LOCK_TIMEOUT_MS,
+    MIN_MIGRATION_LOCK_TIMEOUT_MS,
+    MAX_MIGRATION_LOCK_TIMEOUT_MS
+  );
+  const statementTimeoutMs = parseBoundedTimeoutMs(
+    env.MIGRATION_STATEMENT_TIMEOUT_MS,
+    "MIGRATION_STATEMENT_TIMEOUT_MS",
+    DEFAULT_MIGRATION_STATEMENT_TIMEOUT_MS,
+    MIN_MIGRATION_STATEMENT_TIMEOUT_MS,
+    MAX_MIGRATION_STATEMENT_TIMEOUT_MS
+  );
+  if (statementTimeoutMs < lockTimeoutMs) {
+    throw new Error(
+      `MIGRATION_STATEMENT_TIMEOUT_MS (${statementTimeoutMs}ms) must be >= MIGRATION_LOCK_TIMEOUT_MS (${lockTimeoutMs}ms).`
+    );
+  }
+  return { lockTimeoutMs, statementTimeoutMs };
+}

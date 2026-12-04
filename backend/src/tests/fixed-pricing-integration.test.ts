@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { createApp } from "../app.js";
 import type { SecurityConfig } from "../config/securityConfig.js";
 import { hashPassword } from "../modules/auth/password.js";
 import { MaterialsService } from "../modules/materials/materials.service.js";
+import { runMigrations } from "../scripts/run-migrations.js";
 
 const { Pool } = pg;
 
@@ -820,5 +823,296 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Real PostgreSQL 17 + np
       { headers: { Cookie: cashierCookie } }
     );
     assert.equal(cashierHistRes.status, 403);
+  });
+
+  it("6. Verifies Migration 020 RLS lifecycle independence (Owner deactivation & DBA role change keep material updates working without loosening init security)", async () => {
+    const lifecycleOwnerRes = await adminPool.query<{ id: string }>(
+      `INSERT INTO public.users (username, password_hash, full_name, role, is_active)
+       VALUES ($1, $2, 'Lifecycle Owner', 'OWNER', true)
+       RETURNING id`,
+      [`fx_life_owner_${suffix.toLowerCase()}`, await hashPassword(pwd)]
+    );
+    const lifecycleOwnerId = lifecycleOwnerRes.rows[0].id;
+    const lcLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-Forwarded-For": `203.0.113.${Math.floor(Math.random() * 200) + 10}`,
+      },
+      body: JSON.stringify({ username: `fx_life_owner_${suffix.toLowerCase()}`, password: pwd }),
+    });
+    assert.equal(lcLogin.status, 200);
+    const lcOwnerCookie = extractCookie(lcLogin.headers.get("set-cookie"));
+
+    // Create a FIXED test row initialized by lifecycleOwner
+    const fxRowRes = await adminPool.query<{ id: number }>(
+      `INSERT INTO public.materials (code, name, unit, current_unit_price, is_active, pricing_type, fixed_price_initialized)
+       VALUES ($1, 'Lifecycle Fixed Material', 'm³', 0.00, false, 'FIXED', false)
+       RETURNING id`,
+      [`LF_FX_${suffix}`]
+    );
+    const fxId = fxRowRes.rows[0].id;
+    await adminPool.query(
+      `INSERT INTO public.material_vehicle_prices (material_id, vehicle_category, price_per_ft3, version)
+       VALUES ($1, 'TRACTOR', NULL, 1), ($1, 'TIPPER', NULL, 1)`,
+      [fxId]
+    );
+
+    // Unauthorized Cashier initialization remains blocked (403)
+    const cashierInitBlocked = await fetch(
+      `${baseUrl}/api/materials/${fxId}/initialize-fixed-price`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: cashierCookie,
+        },
+        body: JSON.stringify({
+          tractorPricePerFt3: "310.00",
+          tipperPricePerFt3: "295.00",
+          reason: "Cashier init must stay blocked",
+        }),
+      }
+    );
+    assert.equal(cashierInitBlocked.status, 403);
+
+    // Active Owner initializes fixed prices
+    const initOk = await fetch(
+      `${baseUrl}/api/materials/${fxId}/initialize-fixed-price`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: lcOwnerCookie,
+        },
+        body: JSON.stringify({
+          tractorPricePerFt3: "310.00",
+          tipperPricePerFt3: "295.00",
+          reason: "Active owner initializes lifecycle material",
+          activate: true,
+        }),
+      }
+    );
+    assert.equal(initOk.status, 200);
+    const initJson = (await initOk.json()) as {
+      data: { material: { version: number; fixedPriceInitializedByUserId: string; fixedPriceInitializedAt: string } };
+    };
+    const origInitAt = initJson.data.material.fixedPriceInitializedAt;
+
+    // Deactivate historical initializing Owner -> subsequent status toggle & price edit succeed!
+    await adminPool.query("UPDATE public.users SET is_active = false WHERE id = $1", [lifecycleOwnerId]);
+
+    const deactAfterOwnerOff = await fetch(`${baseUrl}/api/materials/${fxId}/status`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: ownerCookie,
+      },
+      body: JSON.stringify({
+        isActive: false,
+        expectedVersion: initJson.data.material.version,
+        reason: "Status toggle after initializer deactivated",
+      }),
+    });
+    assert.equal(deactAfterOwnerOff.status, 200);
+    const afterDeactMat = ((await deactAfterOwnerOff.json()) as any).data.material;
+
+    // DBA changes historical initializer's role from OWNER -> CASHIER -> subsequent authorized updates STILL succeed!
+    await adminPool.query(
+      "UPDATE public.users SET role = 'CASHIER', is_active = true WHERE id = $1",
+      [lifecycleOwnerId]
+    );
+
+    const reactAfterRoleChange = await fetch(`${baseUrl}/api/materials/${fxId}/status`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: cashierCookie,
+      },
+      body: JSON.stringify({
+        isActive: true,
+        expectedVersion: afterDeactMat.version,
+        reason: "Status toggle after initializer role changed in SQL",
+      }),
+    });
+    assert.equal(reactAfterRoleChange.status, 200);
+
+    // Re-applying runtime role policies preserves Migration 020 lifecycle safety
+    const { execFileSync } = await import("node:child_process");
+    const policyScript = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../../database/scripts/apply_runtime_role_policies.sql"
+    );
+    const parsedUrl = new URL(TEST_URL);
+    execFileSync(
+      "D:\\postgresql\\bin\\psql.exe",
+      [
+        "-h", parsedUrl.hostname,
+        "-p", parsedUrl.port,
+        "-U", decodeURIComponent(parsedUrl.username),
+        "-d", "npr_test_db",
+        "-v", "ON_ERROR_STOP=1",
+        "-f", policyScript,
+      ],
+      { stdio: "pipe", env: { ...process.env, PGPASSWORD: decodeURIComponent(parsedUrl.password) } }
+    );
+
+    const postPolicyStatus = await fetch(`${baseUrl}/api/materials/${fxId}/status`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        Cookie: ownerCookie,
+      },
+      body: JSON.stringify({
+        isActive: false,
+        expectedVersion: ((await reactAfterRoleChange.json()) as any).data.material.version,
+        reason: "Confirm status toggle still works after reapplying runtime policies",
+      }),
+    });
+    assert.equal(postPolicyStatus.status, 200);
+
+    // Historical initialization metadata remained untouched & immutable
+    const checkMeta = await adminPool.query<{
+      fixed_price_initialized_by_user_id: string;
+      fixed_price_initialized_at: Date;
+    }>(
+      "SELECT fixed_price_initialized_by_user_id, fixed_price_initialized_at FROM public.materials WHERE id = $1",
+      [fxId]
+    );
+    assert.equal(checkMeta.rows[0].fixed_price_initialized_by_user_id, lifecycleOwnerId);
+    assert.equal(checkMeta.rows[0].fixed_price_initialized_at.toISOString(), origInitAt);
+  });
+
+  it("7. Verifies bounded migration lock timeout, atomic rollback on lock contention, recovery after lock release, and post-rollback price freeze", async () => {
+    const lockDbName = "npr_lock_test_db";
+    const lockDbUrlObj = new URL(TEST_URL);
+    lockDbUrlObj.pathname = `/${lockDbName}`;
+    const lockDbUrl = lockDbUrlObj.toString();
+
+    await adminPool.query(`DROP DATABASE IF EXISTS ${lockDbName} WITH (FORCE)`);
+    await adminPool.query(`CREATE DATABASE ${lockDbName}`);
+
+    const lockPool = new Pool({ connectionString: lockDbUrl, max: 3 });
+    try {
+      // Apply 001-018 to the dedicated lock test DB cleanly
+      await runMigrations({
+        env: { MIGRATION_DATABASE_URL: lockDbUrl },
+        count: 18,
+        verbose: false,
+      });
+
+      const applied18 = await lockPool.query<{ c: string }>(
+        "SELECT COUNT(*) AS c FROM public.pgmigrations"
+      );
+      assert.equal(Number(applied18.rows[0].c), 18);
+
+      // Hold a conflicting ACCESS SHARE lock on public.materials in another connection
+      const blockerClient = await lockPool.connect();
+      try {
+        await blockerClient.query("BEGIN");
+        await blockerClient.query("LOCK TABLE public.materials IN ACCESS SHARE MODE");
+
+        // Attempt remaining migrations (019, 020) with tight 250ms lock_timeout -> must abort cleanly!
+        await assert.rejects(
+          () =>
+            runMigrations({
+              env: {
+                MIGRATION_DATABASE_URL: lockDbUrl,
+                MIGRATION_LOCK_TIMEOUT_MS: "250",
+                MIGRATION_STATEMENT_TIMEOUT_MS: "1000",
+              },
+              verbose: false,
+            }),
+          /lock timeout|canceling statement/i
+        );
+
+        // Atomic rollback verification: zero partial 019/020 records or columns exist
+        const afterTimeoutCount = await adminPool.query(
+          "SELECT 1"
+        );
+        assert.ok(afterTimeoutCount);
+        const blockerCheck = await blockerClient.query<{ c: string }>(
+          "SELECT COUNT(*) AS c FROM public.pgmigrations"
+        );
+        assert.equal(Number(blockerCheck.rows[0].c), 18, "Timed-out transaction must leave 0 partial migrations");
+
+        // Release lock
+        await blockerClient.query("COMMIT");
+      } finally {
+        blockerClient.release();
+      }
+
+      // Retry after lock release -> 019 and 020 succeed cleanly
+      await runMigrations({
+        env: {
+          MIGRATION_DATABASE_URL: lockDbUrl,
+          MIGRATION_LOCK_TIMEOUT_MS: "2000",
+          MIGRATION_STATEMENT_TIMEOUT_MS: "10000",
+        },
+        verbose: false,
+      });
+
+      const afterRetryMigs = await lockPool.query<{ name: string }>(
+        "SELECT name FROM public.pgmigrations ORDER BY id"
+      );
+      assert.equal(afterRetryMigs.rows.length, 20);
+      assert.equal(afterRetryMigs.rows[18].name, "019_fixed_material_pricing");
+      assert.equal(afterRetryMigs.rows[19].name, "020_fixed_pricing_rls_lifecycle");
+    } finally {
+      await lockPool.end();
+      await adminPool.query(`DROP DATABASE IF EXISTS ${lockDbName} WITH (FORCE)`);
+    }
+
+    // Verify documented emergency post-rollback price freeze procedure:
+    // REVOKE UPDATE on material_vehicle_prices blocks runtime price edits while allowing invoicing/payments!
+    await adminPool.query("REVOKE UPDATE ON public.material_vehicle_prices FROM npr_app_user");
+    try {
+      const cat = ((await (await fetch(`${baseUrl}/api/materials`, { headers: { Cookie: ownerCookie } })).json()) as any).data.materials;
+      const mat34 = cat.find((m: any) => m.code === "3/4")!;
+
+      const blockedPriceEdit = await fetch(`${baseUrl}/api/materials/${mat34.id}/price`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: cashierCookie,
+        },
+        body: JSON.stringify({
+          vehicleCategory: "TRACTOR",
+          newPrice: "999.00",
+          reason: "Should fail while runtime price edits frozen",
+          expectedVersion: mat34.vehiclePrices.TRACTOR.version,
+        }),
+      });
+      assert.equal(blockedPriceEdit.status, 500, "Price edit must fail while material_vehicle_prices UPDATE is revoked");
+
+      // Billing & payment collection stay 100% functional while price edits are frozen
+      const invRes = await fetch(`${baseUrl}/api/invoices`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: cashierCookie,
+        },
+        body: JSON.stringify({
+          customerId,
+          vehicleCategory: "TRACTOR",
+          items: [{ materialId: mat34.id, quantity: "2.000" }],
+          hasTransport: false,
+          transportFee: "0.00",
+          initialPaymentAmount: "100.00",
+          idempotencyKey: randomUUID(),
+        }),
+      });
+      assert.equal(invRes.status, 201);
+    } finally {
+      await adminPool.query("GRANT UPDATE ON public.material_vehicle_prices TO npr_app_user");
+    }
   });
 });

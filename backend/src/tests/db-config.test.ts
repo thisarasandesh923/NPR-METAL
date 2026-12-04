@@ -4,6 +4,7 @@ import fs from "node:fs";
 import {
   BUNDLED_CA_CERT_PATH,
   getMigrationDatabaseUrl,
+  getMigrationTimeouts,
   getRuntimeDatabaseUrl,
   isPrivilegedMigrationRoleUsername,
   isRestrictedRuntimeRoleUrl,
@@ -235,5 +236,42 @@ describe("Phase 2C — Backend Database Connection Separation & Safety Guards", 
     const remoteNonVerify =
       "postgresql://npr_app_user.ref:pwd@aws-0-ap-south-1.pooler.supabase.com:5432/postgres";
     assert.equal(resolvePoolDatabaseUrl(remoteNonVerify), remoteNonVerify);
+  });
+
+  it("getMigrationTimeouts returns validated bounded defaults and rejects unsafe or infinite values", () => {
+    assert.deepEqual(getMigrationTimeouts({}), {
+      lockTimeoutMs: 5000,
+      statementTimeoutMs: 30000,
+    });
+    assert.deepEqual(
+      getMigrationTimeouts({
+        MIGRATION_LOCK_TIMEOUT_MS: "2500",
+        MIGRATION_STATEMENT_TIMEOUT_MS: "15000",
+      }),
+      { lockTimeoutMs: 2500, statementTimeoutMs: 15000 }
+    );
+
+    for (const badLock of ["0", "-100", "50", "90000", "5s", "1.5"]) {
+      assert.throws(
+        () => getMigrationTimeouts({ MIGRATION_LOCK_TIMEOUT_MS: badLock }),
+        /MIGRATION_LOCK_TIMEOUT_MS/
+      );
+    }
+
+    for (const badStmt of ["0", "-1", "100", "900000", "abc"]) {
+      assert.throws(
+        () => getMigrationTimeouts({ MIGRATION_STATEMENT_TIMEOUT_MS: badStmt }),
+        /MIGRATION_STATEMENT_TIMEOUT_MS/
+      );
+    }
+
+    assert.throws(
+      () =>
+        getMigrationTimeouts({
+          MIGRATION_LOCK_TIMEOUT_MS: "5000",
+          MIGRATION_STATEMENT_TIMEOUT_MS: "2000",
+        }),
+      /must be >= MIGRATION_LOCK_TIMEOUT_MS/
+    );
   });
 });
