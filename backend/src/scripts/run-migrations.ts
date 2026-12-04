@@ -23,8 +23,19 @@ export interface RunMigrationsOptions {
 /**
  * Executes forward-only PostgreSQL schema migrations inside a single transaction
  * using a dedicated privileged client configured with bounded session-only
- * `lock_timeout` and `statement_timeout`. Never terminates blocking sessions and
- * never retries automatically on failure or timeout.
+ * `lock_timeout` and `statement_timeout`. Applies the same bounded session
+ * timeouts in both normal and `--dry-run` modes, never terminates blocking
+ * sessions, and never retries automatically on failure or timeout.
+ *
+ * IMPORTANT DRY-RUN LIMITATION (`node-pg-migrate` v9):
+ * When `dryRun: true`, `node-pg-migrate` skips executing the migration body SQL
+ * statements and `INSERT INTO pgmigrations`, **but it is NOT strictly read-only**:
+ * it acquires/releases session advisory lock `PG_MIGRATE_LOCK_ID` (unless `noLock`),
+ * executes `SET search_path`, opens/commits a transaction when `singleTransaction: true`,
+ * and calls `ensureMigrationsTable()` which may execute `CREATE TABLE` or
+ * `ALTER TABLE ... ADD PRIMARY KEY` if `public.pgmigrations` is missing or lacks
+ * a primary key. Never run `migrate:dry-run` against live production outside an
+ * approved maintenance window.
  */
 export async function runMigrations(
   options: RunMigrationsOptions = {}
@@ -35,26 +46,10 @@ export async function runMigrations(
   const migrationUrl = getMigrationDatabaseUrl(env);
   const timeouts = getMigrationTimeouts(env);
 
-  if (dryRun) {
-    console.log("Running forward-only migrations in DRY-RUN mode...");
-    await runner({
-      databaseUrl: resolvePoolDatabaseUrl(migrationUrl),
-      dir,
-      migrationsTable: "pgmigrations",
-      schema: "public",
-      direction: "up",
-      checkOrder: true,
-      singleTransaction: true,
-      dryRun: true,
-      verbose: options.verbose ?? true,
-      ...(options.count !== undefined ? { count: options.count } : {}),
-    });
-    console.log("Dry-run complete!");
-    return;
-  }
-
   console.log(
-    `Configuring migration session timeouts: lock_timeout=${timeouts.lockTimeoutMs}ms, statement_timeout=${timeouts.statementTimeoutMs}ms`
+    dryRun
+      ? `Running forward-only migrations in DRY-RUN mode with bounded timeouts: lock_timeout=${timeouts.lockTimeoutMs}ms, statement_timeout=${timeouts.statementTimeoutMs}ms`
+      : `Configuring migration session timeouts: lock_timeout=${timeouts.lockTimeoutMs}ms, statement_timeout=${timeouts.statementTimeoutMs}ms`
   );
 
   const client = new pg.Client({
@@ -68,6 +63,23 @@ export async function runMigrations(
       "SELECT set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)",
       [`${timeouts.lockTimeoutMs}ms`, `${timeouts.statementTimeoutMs}ms`]
     );
+
+    if (dryRun) {
+      await runner({
+        dbClient: client,
+        dir,
+        migrationsTable: "pgmigrations",
+        schema: "public",
+        direction: "up",
+        checkOrder: true,
+        singleTransaction: true,
+        dryRun: true,
+        verbose: options.verbose ?? true,
+        ...(options.count !== undefined ? { count: options.count } : {}),
+      });
+      console.log("Dry-run complete!");
+      return;
+    }
 
     // Pre-flight check: Ensure restricted npr_app_user exists prior to migrations that reference it in RLS policies
     try {

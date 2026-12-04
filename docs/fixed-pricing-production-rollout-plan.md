@@ -1,166 +1,183 @@
 # Proposed Production Rollout Plan — Fixed Material Pricing (`6×9` & `Metal Grey`)
 
-> **Status:** PROPOSAL FOR REVIEW ONLY — DO NOT EXECUTE WITHOUT EXPLICIT OWNER APPROVAL  
-> **Target Feature Branch (Code):** `feature/fixed-material-pricing`  
-> **Deployed Production Baseline (`main`):** `1dc29d13e13c17da4fc3942fdac48d20154909e5` (Migrations `001`–`017`)  
-> **Previous Feature Ancestor:** `feature/add-new-material` (`8eac762c72542f5dd67ee3e7013617ddcb22cb0a`)  
-> **Pending Database Migrations Covered:** `018_allow_material_creation.sql` -> `019_fixed_material_pricing.sql` -> `020_fixed_pricing_rls_lifecycle.sql`  
+> **Status:** PROPOSAL FOR REVIEW ONLY — DO NOT EXECUTE WITHOUT EXPLICIT OWNER APPROVAL
+>
+> **Target Feature Branch (Code):** `feature/fixed-material-pricing`
+>
+> **Deployed Production Baseline (`main`):** `1dc29d13e13c17da4fc3942fdac48d20154909e5` (Migrations `001`–`017`)
+>
+> **Previous Feature Ancestor:** `feature/add-new-material` (`8eac762c72542f5dd67ee3e7013617ddcb22cb0a`)
+>
+> **Pending Database Migrations Covered:** `018_allow_material_creation.sql` -> `019_fixed_material_pricing.sql` -> `020_fixed_pricing_rls_lifecycle.sql`
+>
 > **Runtime Policy Script:** `database/scripts/apply_runtime_role_policies.sql`
 
 ---
 
-## 1. Verify Actual Deployed Production Commit & Migration Status (Read-Only)
-1. Confirm the live **deployed production commit** on Render (`Render Dashboard -> Service -> Events / Deploys`) matches `main` (`1dc29d13e13c17da4fc3942fdac48d20154909e5`) and verify `/api/health` returns `200 OK`.
-2. Confirm `backend/.env` on the trusted operator workstation targets Supabase `ap-south-1` Session Pooler (port `5432`, `sslmode=verify-full`) with `MIGRATION_DATABASE_URL` separated from `DATABASE_URL` (`npr_app_user`).
-3. Execute read-only migration checks:
-   ```bash
+## Mandatory Safety Principles
+- **Zero False Guarantees:** Never guarantee zero downtime or zero data-loss risk. This release requires a scheduled maintenance window during which workshop billing is paused.
+- **No Stale Backup Overwrites:** **NEVER** restore an older pre-deployment database backup over production after go-live; doing so would permanently destroy newer invoices, cash payments, customer balances, and payroll records.
+- **Dry-Run Limitation (`node-pg-migrate` v9):** `npm --prefix backend run migrate:dry-run` now configures bounded `lock_timeout` and `statement_timeout` on its dedicated privileged client, **but `node-pg-migrate` dry-run is NOT strictly read-only**. When `dryRun: true`, migration body SQL and `INSERT INTO pgmigrations` are skipped, yet the runner still acquires/releases advisory lock `PG_MIGRATE_LOCK_ID`, runs `SET search_path`, opens/commits a transaction (`singleTransaction: true`), and runs `ensureMigrationsTable()` (which executes `CREATE TABLE` / `ALTER TABLE ADD PRIMARY KEY` if `public.pgmigrations` is missing or lacks a PK). Therefore, **never run `migrate:dry-run` against live production during active operations**; execute dry-runs against an isolated local/restored copy only.
+- **Strict Feature Scope:** Fixed pricing applies exclusively to existing `6×9` (`6X9`) and new `Metal Grey` (`METAL_GREY`). All other materials retain the exact existing `VARIABLE` workflow.
+
+---
+
+## Ordered Production Release Procedure (12 Required Steps)
+
+### Step 1 — Read-Only Production Preflight Verification
+On a trusted operator workstation (never run `migrate:dry-run` on live production):
+1. Verify read-only migration state:
+   ```powershell
    npm --prefix backend run migrate:check
    npm --prefix backend run migrate:status
    ```
-4. Record exact applied rows in `public.pgmigrations` (expected on `main`: `001`–`017` `[APPLIED]`; `018`, `019`, and `020` `[PENDING]`).
-   - **Approval Checkpoint 1:** Confirm deployed production commit and exact pending migration list (`018`, `019`, `020`) with the Owner before proceeding.
+   Expected on deployed `main`: `001`–`017` `[APPLIED]`; `018`, `019`, and `020` `[PENDING]`.
+2. Execute read-only SQL catalog & session readiness checks:
+   ```sql
+   -- 1) Canonical 6X9 must be unique (1 row)
+   SELECT id, code, name, is_active, version FROM public.materials WHERE UPPER(TRIM(code)) = '6X9';
 
----
+   -- 2) METAL_GREY must have 0 conflicting records
+   SELECT id, code, name, is_active FROM public.materials
+   WHERE UPPER(TRIM(code)) = 'METAL_GREY' OR LOWER(TRIM(name)) = 'metal grey';
 
-## 2. Sequential Compatibility Review for `018` -> `019` -> `020`
-Migrations **MUST** apply strictly in order:
-1. **`018_allow_material_creation.sql`:** Grants `INSERT` on `public.materials` and `USAGE, SELECT` on `public.materials_id_seq` to `npr_app_user`, and creates `app_materials_insert`.
-2. **`019_fixed_material_pricing.sql`:**
-   - Adds `pricing_type`, `fixed_price_initialized`, `fixed_price_initialized_by_user_id`, `fixed_price_initialized_at` cleanly (`VARIABLE` default).
-   - Verifies `6X9` uniqueness and non-conflict for `METAL_GREY` / `'metal grey'`.
-   - Classifies `6X9` as `FIXED` (`fixed_price_initialized = false`, preserving active status, ID, Tractor/Tipper rates, versions, and audit history).
-   - Registers `METAL_GREY` (`'Metal Grey'`) as `FIXED`, `is_active = false`, `fixed_price_initialized = false`, with `NULL` `TRACTOR`/`TIPPER` ft³ rates.
-   - Installs trigger `trg_materials_fixed_pricing_security` (`enforce_fixed_material_security()`) and omits `UPDATE (pricing_type)` from `npr_app_user`.
-3. **`020_fixed_pricing_rls_lifecycle.sql`:**
-   - Refines `app_materials_update` RLS so subsequent legitimate material updates remain unblocked even if an initializing Owner account's role is later altered in SQL, while `enforce_fixed_material_security()` keeps enforcing active-`OWNER` authorization at initialization transition and metadata immutability.
-4. **`database/scripts/apply_runtime_role_policies.sql`:** Synchronized so re-applying runtime grants/policies preserves `018`, `019`, and `020` rules without restoring stale policies.
+   -- 3) No stuck invoice drafts
+   SELECT COUNT(*) FROM public.invoices WHERE status = 'DRAFT';
 
----
-
-## 3. Verify Render Branch, Auto-Deploy & Web Environment Isolation
-1. Inspect **Render Web Service Dashboard -> Settings -> Build & Deploy -> Branch** and confirm Render builds strictly from **`main`**.
-2. Review **Auto-Deploy**: temporarily set Auto-Deploy to **Off** (or hold PR merges) during the maintenance window so code deployment cannot race ahead of migrations `018`–`020`.
-3. Verify Render runtime environment variables: `NODE_ENV=production`, `DATABASE_URL` using restricted `npr_app_user.<PROJECT_REF>`, and `MIGRATION_DATABASE_URL` **unset** on the web server.
-   - **Approval Checkpoint 2:** Verify Render targets `main` and Auto-Deploy/deploy order is controlled.
-
----
-
-## 4. Verified Production Database Backup & Isolated Restore Rehearsal (Hard Gate)
-> **Critical:** Supabase Free Tier does not provide automated PITR backups. Do not touch production without a verified offline logical dump and successful local restore test.
-1. Take a fresh manual backup from a trusted operator terminal using the privileged `postgres` connection URL (outside the repository):
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts/database/backup-supabase.ps1 `
-     -BackupDir "D:\NPR_Backups" `
-     -RetentionDays 30
+   -- 4) Active application sessions snapshot
+   SELECT pid, usename, state, wait_event_type, wait_event, xact_start, LEFT(query, 80) AS query_snippet
+   FROM pg_stat_activity
+   WHERE datname = current_database() AND usename LIKE 'npr_app_user%';
    ```
-2. Verify archive readability:
+   - **Hard Stop:** If `6X9` count != `1` or a `METAL_GREY` collision exists, stop and resolve catalog identity manually before proceeding.
+
+### Step 2 — Confirm Deployed Commit & Render Deployment Settings
+1. Confirm live `/api/health` returns `200 OK` and **Render Dashboard -> Web Service -> Events / Deploys** matches `main` (`1dc29d13e13c17da4fc3942fdac48d20154909e5`).
+2. Confirm **Render -> Settings -> Build & Deploy -> Branch** builds strictly from **`main`** (not a feature branch) and set **Auto-Deploy** to **Off** so code deployment cannot race ahead of migrations `018`–`020`.
+3. Confirm Render environment variables: `NODE_ENV=production`, `DATABASE_URL` uses restricted `npr_app_user.<PROJECT_REF>`, and `MIGRATION_DATABASE_URL` is **unset** on the web server.
+
+### Step 3 — Obtain Explicit Owner Approval for Scheduled Maintenance
+- Present preflight findings (Step 1 & Step 2), expected workshop billing downtime window, backup/rollback limitations, and pending migrations (`018`, `019`, `020`).
+- **Approval Gate 1:** Proceed only after explicit Owner approval to begin maintenance.
+
+### Step 4 — Prevent All Business Writes
+- Inform workshop staff that billing and payment collection are paused.
+- **Suspend the Render Web Service** (`Render Dashboard -> Suspend Web Service`) so external HTTP API requests (`POST /api/invoices`, `POST /api/payments`, `PUT /api/materials/:id/price`, `POST /api/payroll/*`) fail at the infrastructure tier before taking the backup.
+- *Limitation note:* The Express backend has no application-level read-only toggle; Render suspension is therefore mandatory to block all writes prior to backup and migration.
+
+### Step 5 — Confirm All In-Flight Transactions Have Completed
+- Re-run read-only `pg_stat_activity` check from Step 1 until **zero** `npr_app_user%` sessions have `state <> 'idle'`.
+- Wait calmly for natural completion. **Never automatically terminate production database sessions (`pg_terminate_backend`).**
+
+### Step 6 — Take the Final Authoritative Production Backup
+> **Critical:** Supabase Free Tier does not include automated PITR backups. Because Step 4–5 halted all writes first, this backup captures the exact pre-migration state without missed post-backup transactions.
+- From the trusted operator terminal (`MIGRATION_DATABASE_URL` / privileged `postgres` outside repo):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts/database/backup-supabase.ps1 `
+    -BackupDir "D:\NPR_Backups" `
+    -RetentionDays 30
+  ```
+
+### Step 7 — Verify Backup Integrity & Isolated Restore Readiness
+1. Verify dump readability:
    ```powershell
    pg_restore --list "D:\NPR_Backups\<archive>.dump"
    ```
-3. Rehearse restoring the archive into an isolated disposable local PostgreSQL 17 instance (`127.0.0.1:55432`, `scripts/database/restore-rehearsal.ps1`), run `migrate:dry-run` and `migrate:up` (`018`, `019`, `020`) + `apply_runtime_role_policies.sql` on the restored copy, and confirm `6X9`, invoices, payments, balances, and payroll totals are preserved identically.
+2. Restore the dump into a disposable isolated local PostgreSQL 17 instance (`127.0.0.1:55432` via `scripts/database/restore-rehearsal.ps1`), run local `migrate:dry-run` + `migrate:up` (`018`, `019`, `020`) + `apply_runtime_role_policies.sql`, and verify `6X9`, invoices, payments, balances, and payroll totals are preserved identically.
 
----
+### Step 8 — Apply Only Approved Pending Migrations (`018` -> `019` -> `020`)
+While Render remains suspended:
+```powershell
+npm --prefix backend run migrate:up
+```
+- `backend/src/scripts/run-migrations.ts` configures session-only timeouts via parameterized `set_config` on the dedicated privileged connection (`MIGRATION_LOCK_TIMEOUT_MS` default `5000ms`, range `100`–`60000ms`; `MIGRATION_STATEMENT_TIMEOUT_MS` default `30000ms`, range `500`–`300000ms`, `>= lockTimeoutMs`) without touching runtime `pool.ts` and inside `singleTransaction: true`.
+- **No duration guarantees:** Elapsed runtime depends on pooler and storage latency.
+- **On timeout or failure:** `run-migrations.ts` rolls back atomically across the pending batch (`SQLSTATE 55P03` / `57014`), exits with code `1`, and **never retries automatically**. Keep Render suspended, inspect logs and `pg_stat_activity`, resolve manually, verify `migrate:status`, and obtain Owner re-approval before retrying.
 
-## 5. Pre-Migration Read-Only Production Catalog & Activity Checks
-While still read-only:
-1. Verify existing `6X9` identity is unambiguous:
+### Step 9 — Verify Schema & Financial Data Preservation
+1. Run `npm --prefix backend run migrate:status` and confirm `001` through `020` are `[APPLIED]` with `0` pending.
+2. Verify catalog & financial preservation in read-only SQL:
+   - `6X9`: `pricing_type = 'FIXED'`, `fixed_price_initialized = false`, existing `TRACTOR`/`TIPPER` `price_per_ft3`, `version`, and `is_active` unchanged.
+   - `METAL_GREY`: `pricing_type = 'FIXED'`, `is_active = false`, `fixed_price_initialized = false`, `TRACTOR`/`TIPPER` `price_per_ft3 IS NULL`.
+   - All other materials: `pricing_type = 'VARIABLE'`.
+   - Confirm pre/post invoice counts, `SUM(grand_total)`, `SUM(paid_amount)`, `SUM(balance_amount)`, and payroll totals match the Step 1 snapshot identically.
+
+### Step 10 — Engage Transition Cashier-Write Hold, Then Merge & Deploy Approved Commit
+Because resuming Render in Step 10–11 exposes HTTP endpoints before workshop reopening in Step 12, **block Cashier accounts/sessions before resuming Render**:
+1. Record currently active `CASHIER` user IDs in SQL (keep this list for Step 12):
    ```sql
-   SELECT id, code, name, is_active, version FROM public.materials WHERE UPPER(TRIM(code)) = '6X9';
-   -- Must return exactly 1 row.
+   SELECT id, username, full_name FROM public.users WHERE role = 'CASHIER' AND is_active = true ORDER BY username;
    ```
-2. Verify zero conflicting `Metal Grey` / `METAL_GREY` records:
+2. Revoke active Cashier sessions and temporarily set `CASHIER` accounts inactive (`auth.service.ts` checks `u.is_active` on both `/api/auth/login` and every authenticated `verifySession` request):
    ```sql
-   SELECT id, code, name, is_active FROM public.materials
-   WHERE UPPER(TRIM(code)) = 'METAL_GREY' OR LOWER(TRIM(name)) = 'metal grey';
-   -- Must return 0 rows (or exact matching record).
+   BEGIN;
+   DELETE FROM public.user_sessions s
+   USING public.users u
+   WHERE s.user_id = u.id AND u.role = 'CASHIER';
+
+   UPDATE public.users
+   SET is_active = false
+   WHERE role = 'CASHIER' AND is_active = true;
+   COMMIT;
    ```
-3. Verify zero stuck invoice drafts:
-   ```sql
-   SELECT COUNT(*) FROM public.invoices WHERE status = 'DRAFT'; -- Must be 0
-   ```
-   - **Approval Checkpoint 3:** If `6X9` count != 1 or a `METAL_GREY` collision exists, **STOP** and resolve catalog identity manually before migrating.
+3. Merge the explicitly reviewed and approved PR (`feature/fixed-material-pricing` -> `main`), then resume/manually deploy Render from `main` and wait for a clean build (`npm --prefix frontend run build` + `npm --prefix backend run build`).
 
----
+### Step 11 — Keep Cashier Access Blocked During Authorized Owner Smoke Testing
+With Cashiers still blocked (`is_active = false`, zero sessions):
+1. Confirm `/api/health` returns `200 OK`.
+2. Log in as **Owner** (confirm **Cashier** login is rejected with HTTP `401` / account inactive).
+3. Verify existing `VARIABLE` materials render and behave unchanged.
+4. Inspect `6×9 (Aggregate)` (`Pending Owner Confirmation`) and `Metal Grey` (`Awaiting Owner Configuration`) in **Material Price Management**:
+   - Confirm/initialize approved rates (`Confirm Fixed Prices` for `6×9`, leaving `Activate` unchecked unless activation is explicitly desired; `Initialize Fixed Prices` for `Metal Grey` with approved Tractor & Tipper `Rs./ft³` rates and reason).
+   - Verify `INITIALIZE_FIXED_MATERIAL_PRICE` audit entries in Owner-only **Material Activity & Audit Log**.
 
-## 6. Mandatory Maintenance Window & Enforceable Write Prevention
-Because `019_fixed_material_pricing.sql` acquires an `ACCESS EXCLUSIVE` lock on `public.materials` inside a single transaction (`node-pg-migrate` `singleTransaction: true`) — and because running older `main` (`1dc29d1`) live after `019` does **not** enforce Cashier pre-confirmation edit restrictions on `6X9` — execute the release inside one **scheduled workshop maintenance window** covering backup, migration, code deploy, and smoke tests:
-
-1. **Enforce Maintenance Mode / Block Business Writes (Infrastructure Tier):**
-   - Inform workshop staff that billing is paused.
-   - **Suspend the Render Web Service** (`Render Dashboard -> Suspend Web Service`) so zero HTTP API requests (`POST /api/invoices`, `POST /api/payments`, `PUT /api/materials/:id/price`, `POST /api/payroll/*`) can reach PostgreSQL during backup and migration.
-2. **Confirm Zero In-Flight Application Transactions (Read-Only):**
-   ```sql
-   SELECT pid, usename, state, wait_event_type, wait_event, xact_start, LEFT(query, 80) AS query_snippet
-   FROM pg_stat_activity
-   WHERE datname = current_database()
-     AND usename LIKE 'npr_app_user%'
-     AND state <> 'idle';
-   ```
-   Wait calmly for any active transaction to complete naturally. **Never terminate production database sessions automatically (`pg_terminate_backend`).**
-
----
-
-## 7. Bounded Migration Execution, Timeout & Failure Handling
-- **Migration Session Timeouts (`backend/src/scripts/run-migrations.ts`):**
-  - `MIGRATION_LOCK_TIMEOUT_MS` (default `5000`, valid integer range `100`–`60000`)
-  - `MIGRATION_STATEMENT_TIMEOUT_MS` (default `30000`, valid integer range `500`–`300000`, must be `>= lockTimeoutMs`)
-  - Applied strictly via `set_config` on the dedicated privileged migration connection (`never` modifying runtime `pool.ts`).
-- **No Duration Guarantees:** Migration duration depends on active concurrency and storage/pooler latency and is never guaranteed.
-- **Migration Execution (While Render Is Suspended):**
-  ```bash
-  npm --prefix backend run migrate:up
+### Step 12 — Obtain Final Approval Before Reopening Business Operations
+- **Approval Gate 2:** Present smoke-test evidence to the Owner and obtain explicit sign-off to reopen Cashier billing.
+- Restore **only** the previously active `CASHIER` account IDs recorded in Step 10:
+  ```sql
+  BEGIN;
+  UPDATE public.users
+  SET is_active = true
+  WHERE role = 'CASHIER'
+    AND id IN ('<recorded-uuid-1>', '<recorded-uuid-2>');
+  COMMIT;
   ```
-- **Failure / Timeout Behavior:**
-  - If a lock conflict exceeds `lock_timeout` (`SQLSTATE 55P03`) or a statement exceeds `statement_timeout` (`SQLSTATE 57014`), PostgreSQL rolls back the entire `singleTransaction: true` batch atomically — leaving **zero partially applied migrations**.
-  - `run-migrations.ts` exits with code `1` and **never retries automatically**.
-  - **On Failure:** Keep Render suspended, inspect logs and `pg_stat_activity`, resolve the cause manually, verify `migrate:status`, and re-approve before retrying.
+- Re-enable Render Auto-Deploy on `main` per repository policy and monitor application logs and initial workshop invoices.
 
 ---
 
-## 8. Deploy Reviewed Application & Smoke Test
-1. Only after `npm --prefix backend run migrate:status` confirms `001` through `020` `[APPLIED]` with `0` pending:
-   - Verify `materials` state: `6X9` (`FIXED`, `fixed_price_initialized = false`, unchanged active state & prices), `METAL_GREY` (`FIXED`, `is_active = false`, `fixed_price_initialized = false`, `NULL` rates), all others `VARIABLE`.
-   - Re-verify runtime policy invariants (optional check / `apply_runtime_role_policies.sql` if re-applied).
-2. Merge the reviewed PR (`feature/fixed-material-pricing` -> `main` after `feature/add-new-material` / review sign-off).
-   - **Approval Checkpoint 4:** Owner sign-off before merging to `main` and resuming/deploying Render.
-3. Resume/Deploy Render Web Service from `main`, wait for green deploy (`npm --prefix frontend run build` + `npm --prefix backend run build`), verify `/api/health`, and run smoke tests (Owner login, catalog view, variable material intact, `6×9` & `Metal Grey` displayed cleanly).
-4. Re-open workshop billing to Cashiers.
+## Emergency Rollback Procedure & Verified Containment Limitations
 
----
+### Application Rollback Reality (`1dc29d1` Serving Against `020` Schema)
+Rolling Render back to previous `main` (`1dc29d1`) preserves historical invoices, customer balances, payments, and payroll visibility, **but `1dc29d1` is NOT authorization-safe for the fixed-pricing requirements**:
+1. `1dc29d1` lacks `/api/materials/:id/initialize-fixed-price`, `POST /api/materials`, `PATCH /api/materials/:id/status`, and `/api/materials/activity` (`404`).
+2. `1dc29d1` allows Cashiers to call `PUT /api/materials/:id/price` on pending `6X9`.
+3. `enforce_fixed_material_security()` blocks activating uninitialized `FIXED` records, so calling `PUT /api/materials/:id/price` with `isActive: true` on `METAL_GREY` (or reactivating a deactivated pending `6X9`) fails at the DB trigger with `500` (`P0001`).
 
-## 9. Owner Post-Deploy Initialization & Confirmation Steps
-1. Owner logs into **Material Price Management**:
-   - **`6×9 (Aggregate)` (`Pending Owner Confirmation`):** Click **Confirm Fixed Prices**, verify Tractor & Tipper Rs./ft³ rates (leave **Activate** unchecked if confirming a previously inactive record unless activation is explicitly desired), enter reason, and submit.
-   - **`Metal Grey` (`Awaiting Owner Configuration`):** Click **Initialize Fixed Prices**, enter approved Tractor & Tipper Rs./ft³ rates and reason, confirm activation state, and submit.
-2. Verify in Owner-only **Material Activity & Audit Log** that `INITIALIZE_FIXED_MATERIAL_PRICE` records appear cleanly and active `Metal Grey` bills correctly on **New Invoice**.
+### Verified Limitation of `REVOKE UPDATE ON material_vehicle_prices` Alone
+Tested against an isolated live `1dc29d1` server on the `020` schema:
+- Revoking `UPDATE` on `public.material_vehicle_prices` alone blocks all `vehicleCategory` (`TRACTOR`/`TIPPER`) price updates and rolls back combined `vehicleCategory` + `isActive` requests atomically.
+- **HOWEVER**, on `1dc29d1`, calling the legacy `PUT /api/materials/:id/price` endpoint **without** `vehicleCategory` still executes `UPDATE public.materials` (`current_unit_price`, `is_active` for Owner, `version`) and inserts rows into `material_price_history` and `audit_logs` (HTTP `200`). Although invoices bill strictly from `material_vehicle_prices.price_per_ft3`, revoking only `material_vehicle_prices` **fails to freeze `materials.is_active` and `materials.current_unit_price`**, and could allow deactivating pending `6X9` without a way to reactivate it under `1dc29d1`.
 
----
+### Mandatory Post-Rollback Containment Paths
+Choose one of the following containment paths immediately upon any rollback to `1dc29d1`:
 
-## 10. Realistic Rollback Procedure & Limitations (CRITICAL)
-- **ABSOLUTE DATA PROTECTION RULE:** **NEVER restore an outdated pre-deployment database backup over production after go-live.** Restoring a pre-migration dump would permanently destroy invoices, cash payments, customer balances, and payroll transactions recorded after deployment.
-- **Application Rollback Reality (`1dc29d1` on `020` Schema):**
-  - Rolling Render back to `main` (`1dc29d1`) preserves historical and new invoice/payment readability and payment collection, **but `1dc29d1` is NOT fully authorization-safe for fixed pricing**:
-    1. `1dc29d1` lacks `/api/materials/:id/initialize-fixed-price`, `POST /api/materials`, `PATCH /api/materials/:id/status`, and `/api/materials/activity` (`404`).
-    2. **`1dc29d1` does NOT enforce Cashier pre-confirmation price-edit blocks on `6X9`** (a Cashier using `1dc29d1` could update `6X9` rates in `material_vehicle_prices`).
-    3. Trigger `enforce_fixed_material_security()` still blocks billing/activating uninitialized `METAL_GREY`, causing `PUT /price` with `isActive: true` on `1dc29d1` to fail with HTTP `500` (`P0001`).
-- **Mandatory Post-Rollback Authorization Containment Procedure:**
-  Because selective per-material (`6X9`-only, Cashier-only) price-edit enforcement cannot be guaranteed while serving unmodified `1dc29d1`, choose one of these two **tested** containment paths immediately upon rolling back to `1dc29d1`:
-  1. **Preferred Fail-Safe:** **Keep Render in Maintenance / Suspended mode** until the forward code fix is reviewed, tested, and deployed.
-  2. **Tested Temporary Read-Only-Price Fallback (If Workshop Invoicing Must Stay Online While `1dc29d1` Runs):**
-     Using the privileged `postgres` connection (`psql "$env:MIGRATION_DATABASE_URL"`), revoke runtime `UPDATE` on `public.material_vehicle_prices` so **no** runtime session can alter selling prices on the older app while invoices and cash payments continue operating normally:
-     ```sql
-     BEGIN;
-     REVOKE UPDATE ON public.material_vehicle_prices FROM npr_app_user;
-     COMMIT;
+1. **Mandatory Fail-Safe (Recommended):** **Suspend Render (Full Maintenance Mode)** until the forward-fixed commit is reviewed, tested, and deployed.
+2. **Tested Emergency Read-Only-Price Fallback (Only If Workshop Invoicing Must Stay Online While `1dc29d1` Runs, With Owner Approval):**
+   Execute via the privileged `postgres` connection (`MIGRATION_DATABASE_URL`):
+   ```sql
+   BEGIN;
+   REVOKE UPDATE ON public.material_vehicle_prices FROM npr_app_user;
+   REVOKE UPDATE ON public.materials FROM npr_app_user;
+   COMMIT;
+   ```
+   - **Empirically verified against `1dc29d1` on isolated PostgreSQL 17 (`020` schema):**
+     - Blocks Cashier & Owner `vehicleCategory` price edits (`6X9` and all other materials).
+     - Blocks Cashier & Owner legacy `PUT /api/materials/:id/price` (without `vehicleCategory`) and combined `isActive` + price requests atomically with HTTP `500` (`42501`), leaving zero status changes, zero `material_vehicle_price_history`, zero `material_price_history`, and zero `audit_logs` records, and leaving zero `UPDATE` privileges for `npr_app_user` or `PUBLIC` on both tables.
+     - New invoices (`201`) continue billing from existing `material_vehicle_prices.price_per_ft3`, initial cash payments and separate subsequent `POST /api/payments` requests (`201`) keep balances accurate, and historical invoices remain unchanged.
+   - **Trade-off / Limitation:** While this freeze is active, **no** material status (`is_active`) or name updates can be executed by Owner or Cashier either.
+   - **Safe Privilege Restoration:** Only **after** deploying the fixed forward release, restore exact column-level `UPDATE` privileges on `materials` (preserving `pricing_type` omitted/revoked) and `UPDATE` privileges on `material_vehicle_prices` by running the reviewed runtime policy script as privileged `postgres`:
+     ```powershell
+     psql "$env:MIGRATION_DATABASE_URL" -v ON_ERROR_STOP=1 -f database/scripts/apply_runtime_role_policies.sql
      ```
-     - Verified locally: invoicing and cash payment collection continue normally (`201`), while any runtime attempt to mutate vehicle prices via `PUT /api/materials/:id/price` fails closed (`permission denied for table material_vehicle_prices`).
-     - Restore normal editing only **after** deploying the fixed forward application release by re-applying `database/scripts/apply_runtime_role_policies.sql`.
-  3. Any schema/policy adjustment needed afterward must ship strictly as a **forward-only `021_*.sql` migration**, never by destructive `DROP` scripts or restoring stale backups.
-
----
-
-## 11. Approval Checkpoints Summary
-1. **Checkpoint 1:** Deployed `main` commit (`1dc29d1`) and `migrate:status` verified.
-2. **Checkpoint 2:** Render branch (`main`) and Auto-Deploy control confirmed.
-3. **Checkpoint 3:** Verified backup archive, local restore rehearsal, and read-only `6X9`/`METAL_GREY` catalog checks passed.
-4. **Checkpoint 4:** External PR code review approved, maintenance mode enabled, migrations `018`–`020` applied cleanly before resuming/deploying `main`.
+3. Any follow-up schema or policy fix must ship strictly as a **forward-only `021_*.sql` migration**, never by destructive `DROP` scripts or restoring outdated backups.

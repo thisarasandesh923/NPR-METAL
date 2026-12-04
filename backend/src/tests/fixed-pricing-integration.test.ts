@@ -1,5 +1,6 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
@@ -11,32 +12,18 @@ import type { SecurityConfig } from "../config/securityConfig.js";
 import { hashPassword } from "../modules/auth/password.js";
 import { MaterialsService } from "../modules/materials/materials.service.js";
 import { runMigrations } from "../scripts/run-migrations.js";
+import {
+  assertConnectedToApprovedDisposableTestDatabase,
+  parseApprovedDisposableTestDatabaseUrl,
+  resolvePsqlExecutable,
+} from "./helpers/test-db-safety.js";
 
 const { Pool } = pg;
 
-function getVerifiedLocalTestUrl(): string {
-  const testUrl = process.env.TEST_DATABASE_URL;
-  if (!testUrl) {
-    throw new Error(
-      "SAFETY ABORT: TEST_DATABASE_URL is not set. This suite refuses to run without an explicit local test URL."
-    );
-  }
-  if (testUrl.toLowerCase().includes("supabase")) {
-    throw new Error("SAFETY ABORT: TEST_DATABASE_URL references Supabase.");
-  }
-  const parsed = new URL(testUrl);
-  if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
-    throw new Error(`SAFETY ABORT: Host "${parsed.hostname}" must be local.`);
-  }
-  if (parsed.port !== "55432" || parsed.pathname !== "/npr_test_db") {
-    throw new Error(
-      "SAFETY ABORT: Target must be 127.0.0.1:55432/npr_test_db."
-    );
-  }
-  return testUrl;
-}
-
-const TEST_URL = getVerifiedLocalTestUrl();
+const TEST_DB = parseApprovedDisposableTestDatabaseUrl(
+  process.env.TEST_DATABASE_URL
+);
+const TEST_URL = TEST_DB.url;
 const adminPool = new Pool({ connectionString: TEST_URL, max: 4 });
 let appUserPool: pg.Pool;
 
@@ -79,10 +66,10 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Real PostgreSQL 17 + np
   let seededHistoricalInvoiceId = 0;
 
   before(async () => {
-    const dbCheck = await adminPool.query<{ db: string }>(
-      "SELECT current_database() AS db"
+    await assertConnectedToApprovedDisposableTestDatabase(
+      adminPool,
+      TEST_DB.databaseName
     );
-    assert.equal(dbCheck.rows[0]?.db, "npr_test_db");
 
     const hash = await hashPassword(pwd);
     const usersRes = await adminPool.query<{ id: string; role: string }>(
@@ -943,23 +930,26 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Real PostgreSQL 17 + np
     assert.equal(reactAfterRoleChange.status, 200);
 
     // Re-applying runtime role policies preserves Migration 020 lifecycle safety
-    const { execFileSync } = await import("node:child_process");
     const policyScript = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       "../../../database/scripts/apply_runtime_role_policies.sql"
     );
-    const parsedUrl = new URL(TEST_URL);
+    await assertConnectedToApprovedDisposableTestDatabase(
+      adminPool,
+      TEST_DB.databaseName
+    );
+    const psqlExe = resolvePsqlExecutable();
     execFileSync(
-      "D:\\postgresql\\bin\\psql.exe",
+      psqlExe,
       [
-        "-h", parsedUrl.hostname,
-        "-p", parsedUrl.port,
-        "-U", decodeURIComponent(parsedUrl.username),
-        "-d", "npr_test_db",
+        "-h", TEST_DB.host,
+        "-p", String(TEST_DB.port),
+        "-U", TEST_DB.username,
+        "-d", TEST_DB.databaseName,
         "-v", "ON_ERROR_STOP=1",
         "-f", policyScript,
       ],
-      { stdio: "pipe", env: { ...process.env, PGPASSWORD: decodeURIComponent(parsedUrl.password) } }
+      { stdio: "pipe", shell: false, env: { ...process.env, PGPASSWORD: TEST_DB.password } }
     );
 
     const postPolicyStatus = await fetch(`${baseUrl}/api/materials/${fxId}/status`, {
@@ -989,69 +979,264 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Real PostgreSQL 17 + np
     assert.equal(checkMeta.rows[0].fixed_price_initialized_at.toISOString(), origInitAt);
   });
 
-  it("7. Verifies bounded migration lock timeout, atomic rollback on lock contention, recovery after lock release, and post-rollback price freeze", async () => {
+  it("7. Verifies bounded migration timeouts (including dry-run), full multi-migration atomic rollback on lock contention, recovery, and post-rollback price freeze", async () => {
     const lockDbName = "npr_lock_test_db";
     const lockDbUrlObj = new URL(TEST_URL);
     lockDbUrlObj.pathname = `/${lockDbName}`;
-    const lockDbUrl = lockDbUrlObj.toString();
+    const lockDb = parseApprovedDisposableTestDatabaseUrl(
+      lockDbUrlObj.toString(),
+      { envVarName: "LOCK_TEST_DATABASE_URL" }
+    );
 
-    await adminPool.query(`DROP DATABASE IF EXISTS ${lockDbName} WITH (FORCE)`);
-    await adminPool.query(`CREATE DATABASE ${lockDbName}`);
+    await assertConnectedToApprovedDisposableTestDatabase(
+      adminPool,
+      TEST_DB.databaseName
+    );
+    await adminPool.query(`DROP DATABASE IF EXISTS "${lockDb.databaseName}" WITH (FORCE)`);
+    await adminPool.query(`CREATE DATABASE "${lockDb.databaseName}"`);
 
-    const lockPool = new Pool({ connectionString: lockDbUrl, max: 3 });
+    const lockPool = new Pool({ connectionString: lockDb.url, max: 3 });
     try {
-      // Apply 001-018 to the dedicated lock test DB cleanly
+      await assertConnectedToApprovedDisposableTestDatabase(
+        lockPool,
+        lockDb.databaseName
+      );
+
+      // Apply 001-017 (main schema baseline) so the failed batch later tests 018 -> 019 -> 020 rollback across multiple pending migrations
       await runMigrations({
-        env: { MIGRATION_DATABASE_URL: lockDbUrl },
-        count: 18,
+        env: { MIGRATION_DATABASE_URL: lockDb.url },
+        count: 17,
         verbose: false,
       });
 
-      const applied18 = await lockPool.query<{ c: string }>(
+      const applied17 = await lockPool.query<{ name: string }>(
+        "SELECT name FROM public.pgmigrations ORDER BY id"
+      );
+      assert.equal(applied17.rows.length, 17);
+
+      // Dry-run executes with bounded session timeouts and leaves 018-020 unapplied (only 17 applied migrations remain)
+      await runMigrations({
+        dryRun: true,
+        env: {
+          MIGRATION_DATABASE_URL: lockDb.url,
+          MIGRATION_LOCK_TIMEOUT_MS: "250",
+          MIGRATION_STATEMENT_TIMEOUT_MS: "1000",
+        },
+        verbose: false,
+      });
+      const postDryRunMigs = await lockPool.query<{ c: string }>(
         "SELECT COUNT(*) AS c FROM public.pgmigrations"
       );
-      assert.equal(Number(applied18.rows[0].c), 18);
+      assert.equal(Number(postDryRunMigs.rows[0].c), 17, "dryRun must not record pending migrations 018-020");
 
-      // Hold a conflicting ACCESS SHARE lock on public.materials in another connection
+      // Seed representative Owner, Customer, 6X9 selling prices, and historical Invoice financial data at migration 017
+      const seededHash = await hashPassword("LockTest!2026");
+      const seededOwner = await lockPool.query<{ id: string }>(
+        `INSERT INTO public.users (username, password_hash, full_name, role, is_active)
+         VALUES ('lock_owner', $1, 'Lock Test Owner', 'OWNER', true)
+         RETURNING id`,
+        [seededHash]
+      );
+      const seededCustomer = await lockPool.query<{ id: string }>(
+        `INSERT INTO public.customers (name, phone, location)
+         VALUES ('Lock Rollback Customer', '0771112233', 'Matara Site')
+         RETURNING id`
+      );
+      const pre6x9 = await lockPool.query<{
+        id: number;
+        code: string;
+        is_active: boolean;
+        version: number;
+      }>(
+        "SELECT id, code, is_active, version FROM public.materials WHERE UPPER(TRIM(code)) = '6X9'"
+      );
+      assert.equal(pre6x9.rows.length, 1);
+      const pre6x9Id = pre6x9.rows[0].id;
+      const pre6x9Prices = await lockPool.query<{
+        vehicle_category: string;
+        price_per_ft3: string | null;
+        version: number;
+      }>(
+        "SELECT vehicle_category, price_per_ft3::text AS price_per_ft3, version FROM public.material_vehicle_prices WHERE material_id = $1 ORDER BY vehicle_category",
+        [pre6x9Id]
+      );
+      const lockSeedClient = await lockPool.connect();
+      let seededInvId = "";
+      try {
+        await lockSeedClient.query("BEGIN");
+        const draftInv = await lockSeedClient.query<{ id: string }>(
+          `INSERT INTO public.invoices (
+             invoice_number, customer_id, customer_name_snapshot, customer_phone_snapshot,
+             customer_location_snapshot, status, subtotal, has_transport, transport_fee,
+             grand_total, issued_by_user_id, vehicle_category, unit_snapshot
+           ) VALUES (
+             'INV-LOCK-0001', $1, 'Lock Rollback Customer', '0771112233',
+             'Matara Site', 'DRAFT', 0.00, false, 0.00,
+             0.00, $2, 'TRACTOR', 'ft³'
+           )
+           RETURNING id`,
+          [Number(seededCustomer.rows[0].id), seededOwner.rows[0].id]
+        );
+        seededInvId = draftInv.rows[0].id;
+        const unitPrice = Number(pre6x9Prices.rows.find((r) => r.vehicle_category === "TRACTOR")?.price_per_ft3 ?? "240.00");
+        await lockSeedClient.query(
+          `INSERT INTO public.invoice_items (
+             invoice_id, material_id, material_name_snapshot, quantity, unit_price, line_total, vehicle_category_snapshot, unit_snapshot
+           ) VALUES ($1, $2, '6x9 Metal', 2.000, $3, ROUND(2.000 * $3::numeric, 2), 'TRACTOR', 'ft³')`,
+          [seededInvId, pre6x9Id, unitPrice.toFixed(2)]
+        );
+        await lockSeedClient.query(
+          `UPDATE public.invoices
+           SET subtotal = ROUND(2.000 * $1::numeric, 2),
+               grand_total = ROUND(2.000 * $1::numeric, 2),
+               status = 'ISSUED',
+               issued_at = NOW()
+           WHERE id = $2`,
+          [unitPrice.toFixed(2), seededInvId]
+        );
+        await lockSeedClient.query(
+          `INSERT INTO public.payments (invoice_id, cashier_user_id, amount, idempotency_key)
+           VALUES ($1, $2, 100.00, $3)`,
+          [seededInvId, seededOwner.rows[0].id, randomUUID()]
+        );
+        await lockSeedClient.query("COMMIT");
+      } catch (e) {
+        await lockSeedClient.query("ROLLBACK").catch(() => {});
+        throw e;
+      } finally {
+        lockSeedClient.release();
+      }
+      const preBalanceSnapshot = await lockPool.query<{
+        invoice_id: string;
+        effective_grand_total: string;
+        effective_paid: string;
+        balance_due: string;
+      }>(
+        "SELECT invoice_id::text, effective_grand_total::text, effective_paid::text, balance_due::text FROM public.invoice_ledger_view WHERE invoice_id = $1",
+        [seededInvId]
+      );
+      assert.equal(preBalanceSnapshot.rows.length, 1);
+
+      // Hold a conflicting ACCESS SHARE lock on public.materials in another connection.
+      // Migration 018 (grants/policies on public.materials) succeeds inside the outer transaction, then 019 (ALTER TABLE public.materials) hits lock_timeout -> ENTIRE batch must roll back atomically!
       const blockerClient = await lockPool.connect();
+      let blockerInTx = false;
       try {
         await blockerClient.query("BEGIN");
+        blockerInTx = true;
         await blockerClient.query("LOCK TABLE public.materials IN ACCESS SHARE MODE");
 
-        // Attempt remaining migrations (019, 020) with tight 250ms lock_timeout -> must abort cleanly!
-        await assert.rejects(
-          () =>
-            runMigrations({
-              env: {
-                MIGRATION_DATABASE_URL: lockDbUrl,
-                MIGRATION_LOCK_TIMEOUT_MS: "250",
-                MIGRATION_STATEMENT_TIMEOUT_MS: "1000",
-              },
-              verbose: false,
-            }),
-          /lock timeout|canceling statement/i
-        );
+        let capturedErr: { code?: string; message?: string } | undefined;
+        try {
+          await runMigrations({
+            env: {
+              MIGRATION_DATABASE_URL: lockDb.url,
+              MIGRATION_LOCK_TIMEOUT_MS: "250",
+              MIGRATION_STATEMENT_TIMEOUT_MS: "1000",
+            },
+            verbose: false,
+          });
+        } catch (err) {
+          capturedErr = err as { code?: string; message?: string };
+        }
+        assert.ok(capturedErr, "Migration must reject under lock contention");
+        assert.equal(capturedErr.code, "55P03", "PostgreSQL must report lock_not_available SQLSTATE 55P03");
+        assert.match(String(capturedErr.message), /lock timeout/i);
 
-        // Atomic rollback verification: zero partial 019/020 records or columns exist
-        const afterTimeoutCount = await adminPool.query(
-          "SELECT 1"
-        );
-        assert.ok(afterTimeoutCount);
-        const blockerCheck = await blockerClient.query<{ c: string }>(
-          "SELECT COUNT(*) AS c FROM public.pgmigrations"
-        );
-        assert.equal(Number(blockerCheck.rows[0].c), 18, "Timed-out transaction must leave 0 partial migrations");
-
-        // Release lock
-        await blockerClient.query("COMMIT");
+        // Explicit ROLLBACK releases test lock cleanly
+        await blockerClient.query("ROLLBACK");
+        blockerInTx = false;
       } finally {
+        if (blockerInTx) {
+          await blockerClient.query("ROLLBACK").catch(() => {});
+        }
         blockerClient.release();
       }
 
-      // Retry after lock release -> 019 and 020 succeed cleanly
+      // Full atomic rollback verification after lock release:
+      const postFailMigs = await lockPool.query<{ name: string }>(
+        "SELECT name FROM public.pgmigrations ORDER BY id"
+      );
+      assert.equal(postFailMigs.rows.length, 17, "018, 019, and 020 must ALL roll back atomically");
+      assert.equal(
+        postFailMigs.rows.some((r) => r.name.startsWith("018_") || r.name.startsWith("019_") || r.name.startsWith("020_")),
+        false
+      );
+
+      // Zero partial grants or policies from 018
+      const insertPrivCheck = await lockPool.query<{ can_insert: boolean }>(
+        "SELECT has_table_privilege('npr_app_user', 'public.materials', 'INSERT') AS can_insert"
+      );
+      assert.equal(insertPrivCheck.rows[0].can_insert, false, "Migration 018 INSERT grant must be rolled back");
+      const policy018Check = await lockPool.query<{ policyname: string }>(
+        "SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = 'materials' AND policyname = 'app_materials_insert'"
+      );
+      assert.equal(policy018Check.rows.length, 0, "Migration 018 app_materials_insert policy must not exist");
+
+      // Zero partial 019 pricing/init columns, constraints, indexes, triggers, or METAL_GREY
+      const cols019Check = await lockPool.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'materials'
+           AND column_name IN ('pricing_type', 'fixed_price_initialized', 'fixed_price_initialized_by_user_id', 'fixed_price_initialized_at')`
+      );
+      assert.equal(cols019Check.rows.length, 0, "Zero partial 019 columns may remain after rollback");
+
+      const constraint019Check = await lockPool.query<{ conname: string }>(
+        `SELECT conname FROM pg_constraint
+         WHERE conrelid = 'public.materials'::regclass
+           AND conname IN ('chk_materials_pricing_type', 'chk_materials_fixed_init_consistency')`
+      );
+      assert.equal(constraint019Check.rows.length, 0, "Zero partial 019 constraints may remain");
+
+      const index019Check = await lockPool.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes
+         WHERE schemaname = 'public' AND tablename = 'materials' AND indexname = 'idx_materials_pricing_type'`
+      );
+      assert.equal(index019Check.rows.length, 0, "Zero partial 019 indexes may remain");
+
+      const trigger019Check = await lockPool.query<{ tgname: string }>(
+        `SELECT tgname FROM pg_trigger
+         WHERE tgrelid = 'public.materials'::regclass AND tgname = 'trg_materials_fixed_pricing_security' AND NOT tgisinternal`
+      );
+      assert.equal(trigger019Check.rows.length, 0, "Zero partial 019 triggers may remain");
+
+      const metalGreyCountCheck = await lockPool.query<{ c: string }>(
+        "SELECT COUNT(*) AS c FROM public.materials WHERE UPPER(TRIM(code)) = 'METAL_GREY'"
+      );
+      assert.equal(Number(metalGreyCountCheck.rows[0].c), 0, "Zero METAL_GREY records may exist after rollback");
+
+      // Existing 6X9 material & prices & financial invoice must be identical to pre-failure snapshot
+      const postFail6x9 = await lockPool.query<{
+        id: number;
+        code: string;
+        is_active: boolean;
+        version: number;
+      }>("SELECT id, code, is_active, version FROM public.materials WHERE id = $1", [pre6x9Id]);
+      assert.deepEqual(postFail6x9.rows[0], pre6x9.rows[0]);
+      const postFail6x9Prices = await lockPool.query<{
+        vehicle_category: string;
+        price_per_ft3: string | null;
+        version: number;
+      }>(
+        "SELECT vehicle_category, price_per_ft3::text AS price_per_ft3, version FROM public.material_vehicle_prices WHERE material_id = $1 ORDER BY vehicle_category",
+        [pre6x9Id]
+      );
+      assert.deepEqual(postFail6x9Prices.rows, pre6x9Prices.rows);
+      const postFailInv = await lockPool.query<{
+        invoice_id: string;
+        effective_grand_total: string;
+        effective_paid: string;
+        balance_due: string;
+      }>(
+        "SELECT invoice_id::text, effective_grand_total::text, effective_paid::text, balance_due::text FROM public.invoice_ledger_view WHERE invoice_id = $1",
+        [seededInvId]
+      );
+      assert.deepEqual(postFailInv.rows[0], preBalanceSnapshot.rows[0]);
+
+      // Retry after lock release -> 018, 019, and 020 succeed cleanly
       await runMigrations({
         env: {
-          MIGRATION_DATABASE_URL: lockDbUrl,
+          MIGRATION_DATABASE_URL: lockDb.url,
           MIGRATION_LOCK_TIMEOUT_MS: "2000",
           MIGRATION_STATEMENT_TIMEOUT_MS: "10000",
         },
@@ -1062,21 +1247,42 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Real PostgreSQL 17 + np
         "SELECT name FROM public.pgmigrations ORDER BY id"
       );
       assert.equal(afterRetryMigs.rows.length, 20);
+      assert.equal(afterRetryMigs.rows[17].name, "018_allow_material_creation");
       assert.equal(afterRetryMigs.rows[18].name, "019_fixed_material_pricing");
       assert.equal(afterRetryMigs.rows[19].name, "020_fixed_pricing_rls_lifecycle");
+      const postRetryInv = await lockPool.query<{
+        invoice_id: string;
+        effective_grand_total: string;
+        effective_paid: string;
+        balance_due: string;
+      }>(
+        "SELECT invoice_id::text, effective_grand_total::text, effective_paid::text, balance_due::text FROM public.invoice_ledger_view WHERE invoice_id = $1",
+        [seededInvId]
+      );
+      assert.deepEqual(postRetryInv.rows[0], preBalanceSnapshot.rows[0]);
     } finally {
       await lockPool.end();
-      await adminPool.query(`DROP DATABASE IF EXISTS ${lockDbName} WITH (FORCE)`);
+      await assertConnectedToApprovedDisposableTestDatabase(
+        adminPool,
+        TEST_DB.databaseName
+      );
+      await adminPool.query(`DROP DATABASE IF EXISTS "${lockDb.databaseName}" WITH (FORCE)`);
     }
 
     // Verify documented emergency post-rollback price freeze procedure:
-    // REVOKE UPDATE on material_vehicle_prices blocks runtime price edits while allowing invoicing/payments!
-    await adminPool.query("REVOKE UPDATE ON public.material_vehicle_prices FROM npr_app_user");
+    // Revoking UPDATE on BOTH material_vehicle_prices AND materials blocks all runtime price/activation mutations while invoicing & cash payments continue!
+    await assertConnectedToApprovedDisposableTestDatabase(
+      adminPool,
+      TEST_DB.databaseName
+    );
+    await adminPool.query(
+      "REVOKE UPDATE ON public.material_vehicle_prices FROM npr_app_user; REVOKE UPDATE ON public.materials FROM npr_app_user;"
+    );
     try {
       const cat = ((await (await fetch(`${baseUrl}/api/materials`, { headers: { Cookie: ownerCookie } })).json()) as any).data.materials;
       const mat34 = cat.find((m: any) => m.code === "3/4")!;
 
-      const blockedPriceEdit = await fetch(`${baseUrl}/api/materials/${mat34.id}/price`, {
+      const blockedCashierEdit = await fetch(`${baseUrl}/api/materials/${mat34.id}/price`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
@@ -1090,9 +1296,50 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Real PostgreSQL 17 + np
           expectedVersion: mat34.vehiclePrices.TRACTOR.version,
         }),
       });
-      assert.equal(blockedPriceEdit.status, 500, "Price edit must fail while material_vehicle_prices UPDATE is revoked");
+      assert.equal(blockedCashierEdit.status, 500, "Cashier vehicle price edit must fail while frozen");
 
-      // Billing & payment collection stay 100% functional while price edits are frozen
+      const blockedOwnerEdit = await fetch(`${baseUrl}/api/materials/${mat34.id}/price`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: ownerCookie,
+        },
+        body: JSON.stringify({
+          vehicleCategory: "TIPPER",
+          newPrice: "888.00",
+          isActive: false,
+          reason: "Owner combined vehicle price + deactivate must fail while frozen",
+          expectedVersion: mat34.vehiclePrices.TIPPER.version,
+        }),
+      });
+      assert.equal(blockedOwnerEdit.status, 500, "Owner combined price + status edit must fail while frozen");
+
+      const blockedLegacyEdit = await fetch(`${baseUrl}/api/materials/${mat34.id}/price`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: ownerCookie,
+        },
+        body: JSON.stringify({
+          newPrice: "5555.00",
+          reason: "Legacy path must fail while materials UPDATE is revoked",
+          expectedVersion: mat34.version,
+        }),
+      });
+      assert.equal(blockedLegacyEdit.status, 500, "Legacy material price edit must fail while materials UPDATE is revoked");
+
+      const effPrivCheck = await adminPool.query<{ table_name: string }>(
+        `SELECT table_name FROM information_schema.column_privileges
+         WHERE table_schema = 'public'
+           AND table_name IN ('materials', 'material_vehicle_prices')
+           AND grantee IN ('npr_app_user', 'PUBLIC')
+           AND privilege_type = 'UPDATE'`
+      );
+      assert.equal(effPrivCheck.rows.length, 0, "Zero UPDATE column privileges may exist during price freeze");
+
+      // Billing & subsequent payment collection stay 100% functional while price edits are frozen
       const invRes = await fetch(`${baseUrl}/api/invoices`, {
         method: "POST",
         headers: {
@@ -1111,8 +1358,38 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Real PostgreSQL 17 + np
         }),
       });
       assert.equal(invRes.status, 201);
+      const invJson = (await invRes.json()) as { data: { invoice: { id: number; grandTotal: string; balanceDue: string } } };
+      const payRes = await fetch(`${baseUrl}/api/payments`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: cashierCookie,
+        },
+        body: JSON.stringify({
+          invoiceId: invJson.data.invoice.id,
+          amount: "50.00",
+          idempotencyKey: randomUUID(),
+        }),
+      });
+      assert.equal(payRes.status, 201);
     } finally {
-      await adminPool.query("GRANT UPDATE ON public.material_vehicle_prices TO npr_app_user");
+      execFileSync(
+        resolvePsqlExecutable(),
+        [
+          "-h", TEST_DB.host,
+          "-p", String(TEST_DB.port),
+          "-U", TEST_DB.username,
+          "-d", TEST_DB.databaseName,
+          "-v", "ON_ERROR_STOP=1",
+          "-f",
+          path.resolve(
+            path.dirname(fileURLToPath(import.meta.url)),
+            "../../../database/scripts/apply_runtime_role_policies.sql"
+          ),
+        ],
+        { stdio: "pipe", shell: false, env: { ...process.env, PGPASSWORD: TEST_DB.password } }
+      );
     }
   });
 });

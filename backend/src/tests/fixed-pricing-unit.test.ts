@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,6 +14,12 @@ import {
 } from "../errors/appError.js";
 import { InvoicesService } from "../modules/invoices/invoices.service.js";
 import { MaterialsService } from "../modules/materials/materials.service.js";
+import { runMigrations } from "../scripts/run-migrations.js";
+import {
+  assertConnectedToApprovedDisposableTestDatabase,
+  parseApprovedDisposableTestDatabaseUrl,
+  resolvePsqlExecutable,
+} from "./helpers/test-db-safety.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -868,5 +875,81 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
       });
       assert.equal(statusClassificationSpoof.status, 403);
     });
+  });
+
+  it("8. Enforces portable psql resolution, disposable local test DB isolation, and dry-run timeout validation", async () => {
+    // Valid local disposable URL passes & derives databaseName cleanly
+    const valid = parseApprovedDisposableTestDatabaseUrl(
+      "postgresql://postgres:localpass@127.0.0.1:55432/npr_test_db"
+    );
+    assert.equal(valid.databaseName, "npr_test_db");
+    assert.equal(valid.port, 55432);
+
+    // Production, Supabase, query-parameter overrides, wrong ports, and system DBs are blocked
+    for (const dangerousUrl of [
+      undefined,
+      "",
+      "postgresql://postgres:pwd@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full",
+      "postgresql://postgres:pwd@127.0.0.1:55432/npr_test_db?host=prod.internal",
+      "postgresql://postgres:pwd@127.0.0.1:55432/npr_test_db#fragment",
+      "postgresql://postgres:pwd@127.0.0.1:5432/npr_test_db",
+      "postgresql://postgres:pwd@127.0.0.1:55432/postgres",
+      "postgresql://postgres:pwd@127.0.0.1:55432/production_db",
+      "postgresql://npr_app_user:pwd@127.0.0.1:55432/npr_test_db",
+    ]) {
+      assert.throws(
+        () => parseApprovedDisposableTestDatabaseUrl(dangerousUrl),
+        /SAFETY ABORT/
+      );
+    }
+
+    // Live DB session identity guard aborts loudly if connected database or host mismatches
+    await assert.rejects(
+      () =>
+        assertConnectedToApprovedDisposableTestDatabase(
+          {
+            query: async () => ({
+              rows: [{ db: "postgres", addr: "127.0.0.1", port: 55432 }],
+            }) as any,
+          },
+          "npr_test_db"
+        ),
+      /SAFETY ABORT/
+    );
+
+    // Missing/invalid PSQL_PATH or missing PATH psql fails loudly rather than silently skipping
+    assert.throws(
+      () =>
+        resolvePsqlExecutable({
+          PSQL_PATH: path.join(os.tmpdir(), `missing_psql_${randomUUID()}.exe`),
+        }),
+      /Failing loudly instead of skipping/
+    );
+    assert.throws(
+      () => resolvePsqlExecutable({ PSQL_PATH: "psql; rm -rf /" }),
+      /unsafe or invalid characters/
+    );
+    assert.throws(
+      () =>
+        resolvePsqlExecutable({}, () => {
+          throw new Error("spawn psql ENOENT");
+        }),
+      /Failing loudly instead of skipping/
+    );
+
+    // dryRun must validate and require bounded migration session timeouts before connecting
+    await assert.rejects(
+      () =>
+        runMigrations({
+          dryRun: true,
+          env: {
+            MIGRATION_DATABASE_URL:
+              "postgresql://postgres:localpass@127.0.0.1:55432/npr_test_db",
+            MIGRATION_LOCK_TIMEOUT_MS: "0",
+            MIGRATION_STATEMENT_TIMEOUT_MS: "30000",
+          },
+        }),
+      /MIGRATION_LOCK_TIMEOUT_MS/
+    );
   });
 });
