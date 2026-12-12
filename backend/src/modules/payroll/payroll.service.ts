@@ -21,36 +21,52 @@ import {
 import { findWorkerById } from "../workers/workers.repository.js";
 import {
   calculateAdvancesForWorkerInPeriod,
+  findApprovedPayrollPeriodCoveringAdvance,
   findCompensationProfileByWorkerId,
+  findExpenseAdjustmentByIdempotencyKey,
   findLatestSalaryPaymentAdjustment,
+  findLatestWorkerAdvanceAdjustment,
+  findOperationalExpenseById,
   findOverlappingPayrollPeriod,
   findPayrollEntryById,
   findPayrollPeriodById,
+  findSalaryPaymentAdjustmentByIdempotencyKey,
   findSalaryPaymentById,
+  findWorkerAdvanceAdjustmentByIdempotencyKey,
+  findWorkerAdvanceById,
   initializePeriodManualEntries,
+  insertOperationalExpenseAdjustment,
   insertPayrollPeriod,
   insertSalaryPaymentAdjustment,
+  insertWorkerAdvanceAdjustment,
   listCompensationHistory,
   listCompensationProfiles,
+  listOperationalExpenseAdjustments,
   listOperationalExpenses,
   listPayrollEntriesByPeriod,
   listPayrollPeriods,
   listSalaryAuditHistory,
   listSalaryPaymentAdjustments,
   listSalaryPayments,
+  listWorkerAdvanceAdjustments,
   listWorkerAdvances,
   updateApprovedSalaryEntry,
   updateManualSalaryEntry,
   upsertCompensationProfileRow,
 } from "./payroll.repository.js";
-import type {
-  AdjustSalaryPaymentInput,
+import {
+  type AdjustSalaryPaymentInput,
+  type AdjustWorkerAdvanceInput,
+  ALLOWED_OPERATIONAL_EXPENSE_CATEGORIES,
   CalculationMode,
   CompensationHistoryDto,
   CompensationHistoryFilters,
   CompensationProfileDto,
+  type CorrectOperationalExpenseInput,
+  OperationalExpenseAdjustmentDto,
   OperationalExpenseDto,
   OperationalExpenseFilters,
+  PAYROLL_MANAGED_EXPENSE_CATEGORIES,
   PayArrangement,
   PayrollEntryDto,
   PayrollPeriodDto,
@@ -61,6 +77,7 @@ import type {
   SalaryPaymentDto,
   UpdateApprovedSalaryInput,
   UpdateManualSalaryInput,
+  WorkerAdvanceAdjustmentDto,
   WorkerAdvanceDto,
   WorkerAdvanceFilters,
 } from "./payroll.types.js";
@@ -87,6 +104,78 @@ function parseMoneyRequired(raw: string | number, field: string): bigint {
   } catch (err) {
     throw new ValidationError(err instanceof Error ? err.message : `Invalid ${field}.`);
   }
+}
+
+function validateOperationalExpenseInput(input: {
+  expenseDate: string;
+  category: string;
+  description: string;
+  amount: string | number;
+}): {
+  expenseDate: string;
+  category: string;
+  description: string;
+  amountStr: string;
+  amountCents: bigint;
+} {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input.expenseDate);
+  if (!dateMatch) {
+    throw new ValidationError("Invalid expense date format (expected YYYY-MM-DD).");
+  }
+  const expY = Number(dateMatch[1]);
+  const expM = Number(dateMatch[2]);
+  const expD = Number(dateMatch[3]);
+  const expUtc = new Date(Date.UTC(expY, expM - 1, expD));
+  if (
+    expUtc.getUTCFullYear() !== expY ||
+    expUtc.getUTCMonth() !== expM - 1 ||
+    expUtc.getUTCDate() !== expD
+  ) {
+    throw new ValidationError("Invalid calendar date for expense.");
+  }
+
+  const normalizedCategory = input.category.trim().toUpperCase();
+  if (PAYROLL_MANAGED_EXPENSE_CATEGORIES.has(normalizedCategory)) {
+    throw new ValidationError(
+      "Salary Payments and Salary Advances must be recorded through the authoritative Payroll Salary Payments or Salary Advances workflow."
+    );
+  }
+  if (!ALLOWED_OPERATIONAL_EXPENSE_CATEGORIES.has(normalizedCategory)) {
+    throw new ValidationError(`Unsupported expense category "${input.category.trim()}".`);
+  }
+
+  const trimmedDesc = input.description.trim();
+  if (
+    (normalizedCategory === "OTHER" || normalizedCategory === "MISC") &&
+    (trimmedDesc.length < 5 || !/[a-zA-Z0-9\u0D80-\u0DFF]{3,}/.test(trimmedDesc))
+  ) {
+    throw new ValidationError(
+      "Other Expenses requires a meaningful description (at least 5 characters)."
+    );
+  }
+  if (trimmedDesc.length < 3 || trimmedDesc.length > 500) {
+    throw new ValidationError("Expense description must be between 3 and 500 characters.");
+  }
+
+  if (typeof input.amount === "number" && !Number.isFinite(input.amount)) {
+    throw new ValidationError("Expense amount must be a finite number.");
+  }
+  const amountCents = parseMoneyRequired(input.amount, "Expense amount");
+  if (amountCents <= 0n) {
+    throw new ValidationError("Expense amount must be greater than Rs. 0.00.");
+  }
+  if (amountCents > 999999999999n) {
+    throw new ValidationError(
+      "Expense amount exceeds maximum allowed limit (Rs. 9,999,999,999.99)."
+    );
+  }
+  return {
+    expenseDate: input.expenseDate,
+    category: normalizedCategory,
+    description: trimmedDesc,
+    amountStr: formatScaledDecimal(amountCents, 2),
+    amountCents,
+  };
 }
 
 export class PayrollService {
@@ -388,18 +477,33 @@ export class PayrollService {
              COUNT(DISTINCT work_date)::int AS days_count,
              COALESCE(SUM(hours_worked), 0.00)::NUMERIC(8, 2)::text AS total_hours,
              COALESCE(SUM(overtime_hours), 0.00)::NUMERIC(8, 2)::text AS ot_hours
-           FROM public.worker_attendance
-           WHERE worker_id = $1
-             AND approval_status = 'APPROVED'
-             AND work_date BETWEEN $2::date AND $3::date`,
+           FROM public.worker_attendance wa
+           WHERE wa.worker_id = $1
+             AND wa.approval_status = 'APPROVED'
+             AND NOT EXISTS (
+               SELECT 1
+               FROM public.operational_record_corrections orc
+               WHERE orc.record_type = 'ATTENDANCE'
+                 AND orc.original_record_id = wa.id
+             )
+             AND wa.work_date BETWEEN $2::date AND $3::date`,
           [workerId, period.startDate, period.endDate]
         );
 
         const advAggRes = await client.query<{ adv_total: string }>(
-          `SELECT COALESCE(SUM(amount), 0.00)::NUMERIC(12, 2)::text AS adv_total
-           FROM public.worker_advances
-           WHERE worker_id = $1
-             AND advance_date BETWEEN $2::date AND $3::date`,
+          `SELECT COALESCE(SUM(
+             COALESCE(
+               (SELECT waa.corrected_amount
+                FROM public.worker_advance_adjustments waa
+                WHERE waa.worker_advance_id = wa.id
+                ORDER BY waa.id DESC
+                LIMIT 1),
+               wa.amount
+             )
+           ), 0.00)::NUMERIC(12, 2)::text AS adv_total
+           FROM public.worker_advances wa
+           WHERE wa.worker_id = $1
+             AND wa.advance_date BETWEEN $2::date AND $3::date`,
           [workerId, period.startDate, period.endDate]
         );
 
@@ -587,6 +691,11 @@ export class PayrollService {
       inTx = true;
       const current = await findPayrollEntryById(client, entryId, true);
       if (!current) throw new NotFoundError("Payroll entry not found.");
+      // Serialize concurrent approval vs worker advance / attendance corrections on this worker
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`worker_payroll_adv_lock:${current.workerId}`]
+      );
       if (current.status !== "DRAFT") {
         throw new ConflictError("Only DRAFT payroll entries can be modified.");
       }
@@ -675,6 +784,12 @@ export class PayrollService {
 
       const current = await findPayrollEntryById(client, entryId, true);
       if (!current) throw new NotFoundError("Payroll entry not found.");
+
+      // Serialize concurrent manual salary updates vs worker advance / approval on this worker
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`worker_payroll_adv_lock:${current.workerId}`]
+      );
 
       if (current.status !== "DRAFT") {
         throw new ConflictError(
@@ -805,6 +920,12 @@ export class PayrollService {
       const current = await findPayrollEntryById(client, entryId, true);
       if (!current) throw new NotFoundError("Payroll entry not found.");
 
+      // Serialize concurrent approved salary corrections vs worker advance / approval on this worker
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`worker_payroll_adv_lock:${current.workerId}`]
+      );
+
       if (current.status !== "APPROVED") {
         throw new ConflictError(
           `Cannot modify approved salary for an entry with status ${current.status}. Only APPROVED entries can be corrected.`
@@ -922,6 +1043,11 @@ export class PayrollService {
 
       const current = await findPayrollEntryById(client, entryId, true);
       if (!current) throw new NotFoundError("Payroll entry not found.");
+      // Serialize concurrent approval vs worker advance / attendance corrections on this worker
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`worker_payroll_adv_lock:${current.workerId}`]
+      );
       if (current.status !== "DRAFT") {
         throw new ConflictError(
           `Payroll entry is already ${current.status}.`
@@ -1083,6 +1209,24 @@ export class PayrollService {
 
       const worker = await findWorkerById(client, input.workerId);
       if (!worker) throw new NotFoundError("Worker not found.");
+
+      // Serialize concurrent advance creation vs payroll entry approval on this worker
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`worker_payroll_adv_lock:${input.workerId}`]
+      );
+
+      const settledPeriod = await findApprovedPayrollPeriodCoveringAdvance(
+        client,
+        input.workerId,
+        input.advanceDate
+      );
+      if (settledPeriod) {
+        throw new ConflictError(
+          `Cannot record salary advance for ${input.advanceDate} because it falls within APPROVED payroll "${settledPeriod.periodLabel}".`,
+          "ADVANCE_SETTLED_IN_APPROVED_PAYROLL"
+        );
+      }
 
       const ins = await client.query<{ id: string | number }>(
         `INSERT INTO public.worker_advances (
@@ -1408,6 +1552,32 @@ export class PayrollService {
         }
       }
 
+      // Permanent idempotency fallback after idempotency_records cache expiry
+      const existingSalaryAdj = await findSalaryPaymentAdjustmentByIdempotencyKey(
+        client,
+        trimmedIdemKey
+      );
+      if (existingSalaryAdj) {
+        if (
+          existingSalaryAdj.salaryPaymentId !== paymentId ||
+          existingSalaryAdj.authorizedByOwnerId !== actor.userId ||
+          existingSalaryAdj.adjustmentType !== input.adjustmentType ||
+          existingSalaryAdj.correctedAmount !== correctedAmountStr ||
+          existingSalaryAdj.reason.trim() !== trimmedReason
+        ) {
+          throw new ConflictError("Idempotency key conflict.");
+        }
+        const replayedEntry = (await findPayrollEntryById(
+          client,
+          existingSalaryAdj.payrollEntryId
+        ))!;
+        const replayedAdjs = await listSalaryPaymentAdjustments(client, paymentId);
+        const replayedAdj = replayedAdjs.find((a) => a.id === existingSalaryAdj.id)!;
+        await client.query("COMMIT");
+        inTx = false;
+        return { adjustment: replayedAdj, entry: replayedEntry, replayed: true };
+      }
+
       // 2. Look up target payment to obtain parent payroll_entry_id
       const initialPayment = await findSalaryPaymentById(client, paymentId, false);
       if (!initialPayment) {
@@ -1602,18 +1772,18 @@ export class PayrollService {
     if (!actorUserId) {
       throw new ValidationError("User identifier is required.");
     }
-    const amountCents = parseMoneyRequired(input.amount, "Expense amount");
-    if (amountCents <= 0n) {
-      throw new ValidationError("Expense amount must be greater than Rs. 0.00.");
-    }
-    const amountStr = formatScaledDecimal(amountCents, 2);
+
+    const validated = validateOperationalExpenseInput(input);
+    const normalizedCategory = validated.category;
+    const trimmedDesc = validated.description;
+    const amountStr = validated.amountStr;
     const reqHash = createHash("sha256")
       .update(
         JSON.stringify({
           actor: actorUserId,
           expenseDate: input.expenseDate,
-          category: input.category.trim(),
-          description: input.description.trim(),
+          category: normalizedCategory,
+          description: trimmedDesc,
           amountStr,
         })
       )
@@ -1655,8 +1825,8 @@ export class PayrollService {
          RETURNING id`,
         [
           input.expenseDate,
-          input.category.trim(),
-          input.description.trim(),
+          normalizedCategory,
+          trimmedDesc,
           amountStr,
           actorUserId,
           input.idempotencyKey,
@@ -1670,8 +1840,8 @@ export class PayrollService {
         entityType: "OPERATIONAL_EXPENSE",
         entityId: String(newId),
         details: {
-          category: input.category.trim(),
-          description: input.description.trim(),
+          category: normalizedCategory,
+          description: trimmedDesc,
           amount: amountStr,
           actorUsername: actor.username ?? null,
           actorRole: actor.role ?? null,
@@ -1699,6 +1869,522 @@ export class PayrollService {
     } finally {
       client.release();
     }
+  }
+
+  async correctOperationalExpense(
+    expenseId: number,
+    input: CorrectOperationalExpenseInput,
+    actor: {
+      userId: string;
+      username?: string;
+      role?: string;
+      fullName?: string;
+      ipAddress: string;
+    }
+  ): Promise<{
+    adjustment: OperationalExpenseAdjustmentDto;
+    originalExpense: OperationalExpenseDto;
+    replacementExpense: OperationalExpenseDto | null;
+    replayed: boolean;
+  }> {
+    if (!actor.userId) throw new UnauthorizedError();
+    if (!Number.isInteger(expenseId) || expenseId <= 0) {
+      throw new ValidationError("Valid operational expense ID is required.");
+    }
+    const trimmedReason = input.reason.trim();
+    if (trimmedReason.length < 10) {
+      throw new ValidationError("Expense correction reason must be at least 10 characters.");
+    }
+    const trimmedKey = input.idempotencyKey.trim();
+    if (trimmedKey.length < 16 || trimmedKey.length > 64) {
+      throw new ValidationError("Idempotency key must be between 16 and 64 characters.");
+    }
+    if (
+      input.adjustmentType !== "ENTRY_REVERSAL" &&
+      input.adjustmentType !== "CASH_RECOVERY"
+    ) {
+      throw new ValidationError("adjustmentType must be ENTRY_REVERSAL or CASH_RECOVERY.");
+    }
+
+    const adjAmountCents = parseMoneyRequired(input.adjustmentAmount, "Adjustment amount");
+    if (adjAmountCents <= 0n) {
+      throw new ValidationError("Adjustment amount must be greater than Rs. 0.00.");
+    }
+    const adjAmountStr = formatScaledDecimal(adjAmountCents, 2);
+
+    const validatedReplacement = input.replacement
+      ? validateOperationalExpenseInput(input.replacement)
+      : null;
+
+    const reqHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          actor: actor.userId,
+          expenseId,
+          adjustmentType: input.adjustmentType,
+          adjustmentAmount: adjAmountStr,
+          reason: trimmedReason,
+          replacement: validatedReplacement
+            ? {
+                expenseDate: validatedReplacement.expenseDate,
+                category: validatedReplacement.category,
+                description: validatedReplacement.description,
+                amountStr: validatedReplacement.amountStr,
+              }
+            : null,
+        })
+      )
+      .digest("hex");
+
+    const client = await this.pool.connect();
+    let inTx = false;
+    try {
+      await client.query("BEGIN");
+      inTx = true;
+
+      await acquireIdempotencyLock(client, "ADJUST_EXPENSE", trimmedKey);
+      const existingIdem = await findIdempotencyRecord(client, trimmedKey);
+      if (existingIdem) {
+        if (existingIdem.expires_at.getTime() <= Date.now()) {
+          await deleteExpiredIdempotencyRecord(client, trimmedKey);
+        } else {
+          if (
+            existingIdem.operation_type !== "ADJUST_EXPENSE" ||
+            existingIdem.actor_user_id !== actor.userId ||
+            existingIdem.request_hash !== reqHash
+          ) {
+            throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+          }
+          const payload = existingIdem.response_payload as {
+            adjustment: OperationalExpenseAdjustmentDto;
+            originalExpense: OperationalExpenseDto;
+            replacementExpense: OperationalExpenseDto | null;
+          };
+          await client.query("COMMIT");
+          inTx = false;
+          return { ...payload, replayed: true };
+        }
+      }
+
+      // Permanent idempotency fallback via operational_expense_adjustments.idempotency_key
+      const existingAdj = await findExpenseAdjustmentByIdempotencyKey(client, trimmedKey);
+      if (existingAdj) {
+        if (
+          existingAdj.originalExpenseId !== expenseId ||
+          existingAdj.authorizedByOwnerId !== actor.userId ||
+          existingAdj.adjustmentType !== input.adjustmentType ||
+          existingAdj.adjustmentAmount !== adjAmountStr ||
+          existingAdj.reason.trim() !== trimmedReason ||
+          Boolean(validatedReplacement) !== (existingAdj.replacementExpenseId !== null)
+        ) {
+          throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+        }
+        const replayedOriginal = await findOperationalExpenseById(client, expenseId);
+        const replayedAdjs = await listOperationalExpenseAdjustments(client, expenseId);
+        const replayedAdj = replayedAdjs.find((a) => a.id === existingAdj.id);
+        const replayedReplacement =
+          existingAdj.replacementExpenseId !== null
+            ? await findOperationalExpenseById(client, existingAdj.replacementExpenseId)
+            : null;
+        if (
+          validatedReplacement &&
+          replayedReplacement &&
+          (replayedReplacement.expenseDate !== validatedReplacement.expenseDate ||
+            replayedReplacement.category !== validatedReplacement.category ||
+            replayedReplacement.description !== validatedReplacement.description ||
+            replayedReplacement.amount !== validatedReplacement.amountStr)
+        ) {
+          throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+        }
+        if (!replayedOriginal || !replayedAdj) {
+          throw new Error("Persisted expense adjustment missing during replay.");
+        }
+        await client.query("COMMIT");
+        inTx = false;
+        return {
+          adjustment: replayedAdj,
+          originalExpense: replayedOriginal,
+          replacementExpense: replayedReplacement,
+          replayed: true,
+        };
+      }
+
+      // Advisory lock serializes concurrent adjustments on the same expense without requiring UPDATE grant
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`expense_adj:${expenseId}`]
+      );
+
+      const original = await findOperationalExpenseById(client, expenseId);
+      if (!original) {
+        throw new NotFoundError("Operational expense record not found.");
+      }
+      const origCents = parseMoneyRequired(original.amount, "Original expense");
+      const priorAdjCents = parseMoneyRequired(
+        original.totalAdjustedAmount ?? "0.00",
+        "Prior adjusted amount"
+      );
+      const remainingCents = origCents - priorAdjCents;
+
+      if (remainingCents <= 0n) {
+        throw new ConflictError(
+          `Operational expense ${original.expenseNumber} has already been fully reversed.`
+        );
+      }
+      if (adjAmountCents > remainingCents) {
+        throw new ValidationError(
+          `Adjustment amount exceeds remaining reversible expense balance (Rs. ${formatScaledDecimal(remainingCents, 2)}).`
+        );
+      }
+      if (validatedReplacement && adjAmountCents !== remainingCents) {
+        throw new ValidationError(
+          `Recording a linked replacement expense requires reversing the full remaining balance (Rs. ${formatScaledDecimal(remainingCents, 2)}).`
+        );
+      }
+
+      let replacementExpenseId: number | null = null;
+      if (validatedReplacement) {
+        const replIdemKey = createHash("sha256")
+          .update(`exp-repl:${trimmedKey}`)
+          .digest("hex")
+          .slice(0, 64);
+        const replIns = await client.query<{ id: string | number }>(
+          `INSERT INTO public.operational_expenses (
+             expense_date, category, description, amount, recorded_by_owner_id, idempotency_key
+           ) VALUES ($1::date, $2, $3, $4, $5, $6)
+           RETURNING id`,
+          [
+            validatedReplacement.expenseDate,
+            validatedReplacement.category,
+            validatedReplacement.description,
+            validatedReplacement.amountStr,
+            actor.userId,
+            replIdemKey,
+          ]
+        );
+        replacementExpenseId = Number(replIns.rows[0].id);
+      }
+
+      const adjIns = await insertOperationalExpenseAdjustment(client, {
+        originalExpenseId: expenseId,
+        adjustmentType: input.adjustmentType,
+        adjustmentAmount: adjAmountStr,
+        replacementExpenseId,
+        authorizedByOwnerId: actor.userId,
+        reason: trimmedReason,
+        idempotencyKey: trimmedKey,
+      });
+
+      await insertAuthAuditLog(client, {
+        userId: actor.userId,
+        action: "ADJUST_EXPENSE",
+        entityType: "OPERATIONAL_EXPENSE_ADJUSTMENT",
+        entityId: String(adjIns.id),
+        details: {
+          adjustmentNumber: adjIns.adjustmentNumber,
+          originalExpenseId: expenseId,
+          originalExpenseNumber: original.expenseNumber,
+          adjustmentType: input.adjustmentType,
+          adjustmentAmount: adjAmountStr,
+          replacementExpenseId,
+          reason: trimmedReason,
+          actorUsername: actor.username ?? null,
+          actorRole: actor.role ?? null,
+        },
+        ipAddress: actor.ipAddress,
+      });
+
+      const updatedOriginal = (await findOperationalExpenseById(client, expenseId))!;
+      const adjustments = await listOperationalExpenseAdjustments(client, expenseId);
+      const createdAdjustment = adjustments.find((a) => a.id === adjIns.id)!;
+      const replacementExpense =
+        replacementExpenseId !== null
+          ? await findOperationalExpenseById(client, replacementExpenseId)
+          : null;
+
+      const responsePayload = {
+        adjustment: createdAdjustment,
+        originalExpense: updatedOriginal,
+        replacementExpense,
+      };
+
+      await insertIdempotencyRecord(client, {
+        idempotencyKey: trimmedKey,
+        operationType: "ADJUST_EXPENSE",
+        requestHash: reqHash,
+        actorUserId: actor.userId,
+        responseStatus: 201,
+        responsePayload,
+      });
+
+      await client.query("COMMIT");
+      inTx = false;
+      return { ...responsePayload, replayed: false };
+    } catch (err) {
+      if (inTx) await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getOperationalExpenseAdjustments(
+    expenseId: number
+  ): Promise<OperationalExpenseAdjustmentDto[]> {
+    return listOperationalExpenseAdjustments(this.pool, expenseId);
+  }
+
+  async adjustWorkerAdvance(
+    advanceId: number,
+    input: AdjustWorkerAdvanceInput,
+    actor: {
+      userId: string;
+      username?: string;
+      role?: string;
+      fullName?: string;
+      ipAddress: string;
+    }
+  ): Promise<{
+    adjustment: WorkerAdvanceAdjustmentDto;
+    advance: WorkerAdvanceDto;
+    replayed: boolean;
+  }> {
+    if (!actor.userId) throw new UnauthorizedError();
+    if (!Number.isInteger(advanceId) || advanceId <= 0) {
+      throw new ValidationError("Valid worker advance ID is required.");
+    }
+    const trimmedReason = input.reason.trim();
+    if (trimmedReason.length < 10) {
+      throw new ValidationError("Worker advance adjustment reason must be at least 10 characters.");
+    }
+    const trimmedKey = input.idempotencyKey.trim();
+    if (trimmedKey.length < 16 || trimmedKey.length > 64) {
+      throw new ValidationError("Idempotency key must be between 16 and 64 characters.");
+    }
+
+    let correctedAmountCents: bigint;
+    if (input.adjustmentType === "VOID") {
+      correctedAmountCents = 0n;
+    } else if (input.adjustmentType === "AMOUNT_CORRECTION") {
+      if (input.correctedAmount === undefined || input.correctedAmount === null) {
+        throw new ValidationError("correctedAmount is required for AMOUNT_CORRECTION.");
+      }
+      correctedAmountCents = parseMoneyRequired(input.correctedAmount, "Corrected amount");
+      if (correctedAmountCents <= 0n) {
+        throw new ValidationError(
+          "correctedAmount must be greater than Rs. 0.00 for AMOUNT_CORRECTION."
+        );
+      }
+      if (correctedAmountCents > 999999999999n) {
+        throw new ValidationError("correctedAmount exceeds maximum allowed limit.");
+      }
+    } else {
+      throw new ValidationError("adjustmentType must be VOID or AMOUNT_CORRECTION.");
+    }
+    const correctedAmountStr = formatScaledDecimal(correctedAmountCents, 2);
+
+    const reqHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          actor: actor.userId,
+          advanceId,
+          adjustmentType: input.adjustmentType,
+          correctedAmount: correctedAmountStr,
+          reason: trimmedReason,
+        })
+      )
+      .digest("hex");
+
+    const client = await this.pool.connect();
+    let inTx = false;
+    try {
+      await client.query("BEGIN");
+      inTx = true;
+
+      await acquireIdempotencyLock(client, "ADJUST_WORKER_ADVANCE", trimmedKey);
+      const existingIdem = await findIdempotencyRecord(client, trimmedKey);
+      if (existingIdem) {
+        if (existingIdem.expires_at.getTime() <= Date.now()) {
+          await deleteExpiredIdempotencyRecord(client, trimmedKey);
+        } else {
+          if (
+            existingIdem.operation_type !== "ADJUST_WORKER_ADVANCE" ||
+            existingIdem.actor_user_id !== actor.userId ||
+            existingIdem.request_hash !== reqHash
+          ) {
+            throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+          }
+          const payload = existingIdem.response_payload as {
+            adjustment: WorkerAdvanceAdjustmentDto;
+            advance: WorkerAdvanceDto;
+          };
+          await client.query("COMMIT");
+          inTx = false;
+          return { ...payload, replayed: true };
+        }
+      }
+
+      // Permanent idempotency fallback after idempotency_records cache expiry
+      const existingAdj = await findWorkerAdvanceAdjustmentByIdempotencyKey(
+        client,
+        trimmedKey
+      );
+      if (existingAdj) {
+        if (
+          existingAdj.workerAdvanceId !== advanceId ||
+          existingAdj.authorizedByOwnerId !== actor.userId ||
+          existingAdj.adjustmentType !== input.adjustmentType ||
+          existingAdj.correctedAmount !== correctedAmountStr ||
+          existingAdj.reason.trim() !== trimmedReason
+        ) {
+          throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+        }
+        const replayedAdvance = (await findWorkerAdvanceById(client, advanceId))!;
+        const replayedAdjs = await listWorkerAdvanceAdjustments(client, advanceId);
+        const replayedAdj = replayedAdjs.find((a) => a.id === existingAdj.id)!;
+        await client.query("COMMIT");
+        inTx = false;
+        return {
+          adjustment: replayedAdj,
+          advance: replayedAdvance,
+          replayed: true,
+        };
+      }
+
+      // Serialize concurrent adjustments on the same advance via advisory lock
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`worker_adv_adj:${advanceId}`]
+      );
+
+      const advance = await findWorkerAdvanceById(client, advanceId);
+      if (!advance) {
+        throw new NotFoundError("Worker advance record not found.");
+      }
+
+      // Serialize concurrent advance adjustments vs payroll entry approval on this worker
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`worker_payroll_adv_lock:${advance.workerId}`]
+      );
+
+      const settledPeriod = await findApprovedPayrollPeriodCoveringAdvance(
+        client,
+        advance.workerId,
+        advance.advanceDate
+      );
+      if (settledPeriod) {
+        throw new ConflictError(
+          `Cannot adjust advance ${advance.advanceNumber} because it is already incorporated into APPROVED payroll "${settledPeriod.periodLabel}".`,
+          "ADVANCE_SETTLED_IN_APPROVED_PAYROLL"
+        );
+      }
+
+      const latestAdj = await findLatestWorkerAdvanceAdjustment(client, advanceId);
+      if (latestAdj && latestAdj.adjustmentType === "VOID") {
+        throw new ConflictError(
+          `Worker advance ${advance.advanceNumber} has already been voided.`
+        );
+      }
+
+      const priorEffectiveStr = latestAdj ? latestAdj.correctedAmount : advance.amount;
+      const priorEffectiveCents = parseMoneyRequired(priorEffectiveStr, "priorEffectiveAmount");
+
+      if (input.expectedPriorAmount !== undefined && input.expectedPriorAmount !== null) {
+        const expectedPriorCents = parseMoneyRequired(
+          input.expectedPriorAmount,
+          "expectedPriorAmount"
+        );
+        if (expectedPriorCents !== priorEffectiveCents) {
+          throw new ConflictError(
+            `Advance effective amount changed (expected Rs. ${formatScaledDecimal(expectedPriorCents, 2)}, current Rs. ${priorEffectiveStr}).`
+          );
+        }
+      }
+
+      if (
+        input.adjustmentType === "AMOUNT_CORRECTION" &&
+        correctedAmountCents === priorEffectiveCents
+      ) {
+        throw new ValidationError(
+          `Corrected amount (Rs. ${correctedAmountStr}) must differ from current effective amount (Rs. ${priorEffectiveStr}).`
+        );
+      }
+
+      const deltaCents = correctedAmountCents - priorEffectiveCents;
+      const deltaStr = formatScaledDecimal(deltaCents, 2);
+
+      const ins = await insertWorkerAdvanceAdjustment(client, {
+        workerAdvanceId: advanceId,
+        workerId: advance.workerId,
+        adjustmentType: input.adjustmentType,
+        priorEffectiveAmount: priorEffectiveStr,
+        correctedAmount: correctedAmountStr,
+        adjustmentDelta: deltaStr,
+        authorizedByOwnerId: actor.userId,
+        reason: trimmedReason,
+        idempotencyKey: trimmedKey,
+      });
+
+      await insertAuthAuditLog(client, {
+        userId: actor.userId,
+        action:
+          input.adjustmentType === "VOID"
+            ? "VOID_WORKER_ADVANCE"
+            : "CORRECT_WORKER_ADVANCE",
+        entityType: "WORKER_ADVANCE_ADJUSTMENT",
+        entityId: String(ins.id),
+        details: {
+          adjustmentId: ins.id,
+          adjustmentNumber: ins.adjustmentNumber,
+          workerAdvanceId: advanceId,
+          advanceNumber: advance.advanceNumber,
+          workerId: advance.workerId,
+          workerName: advance.workerName,
+          adjustmentType: input.adjustmentType,
+          priorEffectiveAmount: priorEffectiveStr,
+          correctedAmount: correctedAmountStr,
+          adjustmentDelta: deltaStr,
+          reason: trimmedReason,
+          actorUsername: actor.username ?? null,
+          actorRole: actor.role ?? null,
+        },
+        ipAddress: actor.ipAddress,
+      });
+
+      const updatedAdvance = (await findWorkerAdvanceById(client, advanceId))!;
+      const adjustments = await listWorkerAdvanceAdjustments(client, advanceId);
+      const createdAdjustment = adjustments.find((a) => a.id === ins.id)!;
+
+      const responsePayload = {
+        adjustment: createdAdjustment,
+        advance: updatedAdvance,
+      };
+
+      await insertIdempotencyRecord(client, {
+        idempotencyKey: trimmedKey,
+        operationType: "ADJUST_WORKER_ADVANCE",
+        requestHash: reqHash,
+        actorUserId: actor.userId,
+        responseStatus: 201,
+        responsePayload,
+      });
+
+      await client.query("COMMIT");
+      inTx = false;
+      return { ...responsePayload, replayed: false };
+    } catch (err) {
+      if (inTx) await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getWorkerAdvanceAdjustments(
+    advanceId: number
+  ): Promise<WorkerAdvanceAdjustmentDto[]> {
+    return listWorkerAdvanceAdjustments(this.pool, advanceId);
   }
 }
 

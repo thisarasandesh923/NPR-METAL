@@ -15,6 +15,7 @@ export type DbClient = Pool | PoolClient;
 export interface MaterialWithVehiclePriceRow extends MaterialRow {
   vehicle_category?: VehicleCategory;
   price_per_ft3?: string | null;
+  price_per_load?: string | null;
   vehicle_price_version?: number;
 }
 
@@ -41,7 +42,8 @@ export async function listMaterials(
          json_agg(
            json_build_object(
              'vehicleCategory', mvp.vehicle_category,
-             'pricePerFt3', mvp.price_per_ft3::text,
+             'pricePerFt3', CASE WHEN m.pricing_type = 'FIXED' THEN NULL ELSE mvp.price_per_ft3::text END,
+             'pricePerLoad', mvp.price_per_load::text,
              'version', mvp.version,
              'updatedAt', mvp.updated_at
            )
@@ -120,10 +122,12 @@ export async function findActiveMaterialsWithVehiclePrices(
        m.current_unit_price::text AS current_unit_price,
        m.is_active,
        m.pricing_type,
+       m.fixed_price_initialized,
        m.version,
        m.updated_at,
        mvp.vehicle_category,
        mvp.price_per_ft3::text AS price_per_ft3,
+       mvp.price_per_load::text AS price_per_load,
        mvp.version AS vehicle_price_version
      FROM public.materials m
      LEFT JOIN public.material_vehicle_prices mvp
@@ -133,6 +137,174 @@ export async function findActiveMaterialsWithVehiclePrices(
   );
   return result.rows;
 }
+
+export async function findActiveMaterialsWithAllVehiclePrices(
+  client: DbClient,
+  materialIds: number[],
+  vehicleCategories: VehicleCategory[]
+): Promise<MaterialWithVehiclePriceRow[]> {
+  if (materialIds.length === 0 || vehicleCategories.length === 0) {
+    return [];
+  }
+  const sortedIds = [...new Set(materialIds)].sort((a, b) => a - b);
+  const sortedCategories = [...new Set(vehicleCategories)].sort();
+  const result = await client.query<MaterialWithVehiclePriceRow>(
+    `SELECT
+       m.id,
+       m.code,
+       m.name,
+       m.unit,
+       m.current_unit_price::text AS current_unit_price,
+       m.is_active,
+       m.pricing_type,
+       m.fixed_price_initialized,
+       m.version,
+       m.updated_at,
+       mvp.vehicle_category,
+       mvp.price_per_ft3::text AS price_per_ft3,
+       mvp.price_per_load::text AS price_per_load,
+       mvp.version AS vehicle_price_version
+     FROM public.materials m
+     LEFT JOIN public.material_vehicle_prices mvp
+       ON mvp.material_id = m.id AND mvp.vehicle_category = ANY($2::text[])
+     WHERE m.id = ANY($1::int[]) AND m.is_active = true
+     ORDER BY m.id ASC, mvp.vehicle_category ASC`,
+    [sortedIds, sortedCategories]
+  );
+  return result.rows;
+}
+
+export interface BillingMaterialVehiclePair {
+  materialId: number;
+  vehicleCategory: VehicleCategory;
+}
+
+export async function lockMaterialVehicleRatesForBilling(
+  client: DbClient,
+  materialIds: number[],
+  vehicleCategories: VehicleCategory[],
+  options: {
+    requireLocks?: boolean;
+    exactPairs?: BillingMaterialVehiclePair[];
+  } = {}
+): Promise<void> {
+
+  const requireLocks = options.requireLocks === true;
+
+  const rawPairs: BillingMaterialVehiclePair[] = options.exactPairs
+    ? options.exactPairs
+    : materialIds.flatMap((materialId) =>
+        vehicleCategories.map((vehicleCategory) => ({
+          materialId,
+          vehicleCategory,
+        }))
+      );
+
+  const uniquePairMap = new Map<string, BillingMaterialVehiclePair>();
+  for (const pair of rawPairs) {
+    uniquePairMap.set(`${pair.materialId}:${pair.vehicleCategory}`, pair);
+  }
+
+  const sortedPairs = [...uniquePairMap.values()].sort((a, b) =>
+    a.materialId !== b.materialId
+      ? a.materialId - b.materialId
+      : a.vehicleCategory.localeCompare(b.vehicleCategory)
+  );
+
+  const sortedIds = [
+    ...new Set(
+      options.exactPairs
+        ? sortedPairs.map((pair) => pair.materialId)
+        : materialIds
+    ),
+  ].sort((a, b) => a - b);
+
+  const sortedCategories = [
+    ...new Set(
+      options.exactPairs
+        ? sortedPairs.map((pair) => pair.vehicleCategory)
+        : vehicleCategories
+    ),
+  ].sort();
+
+  if (sortedIds.length === 0 || sortedCategories.length === 0 || sortedPairs.length === 0) {
+    if (requireLocks) {
+      throw new Error(
+        "Billing lock request requires materials and vehicle categories."
+      );
+    }
+
+    return;
+  }
+
+  if (!requireLocks) {
+    const privRes = await client.query<{
+      can_lock: boolean;
+    }>(
+      `SELECT (
+         (
+           has_table_privilege('public.materials', 'UPDATE')
+           OR has_any_column_privilege('public.materials', 'UPDATE')
+         )
+         AND (
+           has_table_privilege('public.material_vehicle_prices', 'UPDATE')
+           OR has_any_column_privilege('public.material_vehicle_prices', 'UPDATE')
+         )
+       ) AS can_lock`
+    );
+
+    if (!privRes.rows[0]?.can_lock) {
+      // Temporary legacy compatibility for non-strict callers.
+      // Strict durable issuance (requireLocks: true) never skips locks.
+      return;
+    }
+  }
+
+  // Lock parent materials first in ascending ID order.
+  const materialLocks = await client.query<{
+    id: number;
+  }>(
+    `SELECT mat_lock.id
+     FROM public.materials AS mat_lock
+     WHERE mat_lock.id = ANY($1::int[])
+     ORDER BY mat_lock.id ASC
+     FOR SHARE`,
+    [sortedIds]
+  );
+
+  if (requireLocks && materialLocks.rows.length !== sortedIds.length) {
+    throw new Error(
+      "Unable to lock every requested billing material."
+    );
+  }
+
+  // Lock exact (material_id, vehicle_category) pairs second in ascending order.
+  const pairMaterialIds = sortedPairs.map((p) => p.materialId);
+  const pairCategories = sortedPairs.map((p) => p.vehicleCategory);
+
+  const rateLocks = await client.query<{
+    material_id: number;
+    vehicle_category: string;
+  }>(
+    `SELECT mvp_lock.material_id, mvp_lock.vehicle_category
+     FROM public.material_vehicle_prices AS mvp_lock
+     JOIN UNNEST($1::int[], $2::text[]) AS req(material_id, vehicle_category)
+       ON mvp_lock.material_id = req.material_id
+      AND mvp_lock.vehicle_category = req.vehicle_category
+     ORDER BY
+       mvp_lock.material_id ASC,
+       mvp_lock.vehicle_category ASC
+     FOR SHARE OF mvp_lock`,
+    [pairMaterialIds, pairCategories]
+  );
+
+  if (requireLocks && rateLocks.rows.length !== sortedPairs.length) {
+    throw new Error(
+      "Unable to lock every requested material/vehicle rate pair."
+    );
+  }
+}
+
 
 export async function lockMaterialById(
   client: PoolClient,
@@ -170,6 +342,7 @@ export async function lockMaterialVehiclePricesForMaterial(
        mvp.material_id,
        mvp.vehicle_category,
        mvp.price_per_ft3::text AS price_per_ft3,
+       mvp.price_per_load::text AS price_per_load,
        mvp.version,
        mvp.created_at,
        mvp.updated_at
@@ -187,12 +360,27 @@ export async function lockMaterialVehiclePrice(
   materialId: number,
   vehicleCategory: VehicleCategory
 ): Promise<MaterialVehiclePriceRow | null> {
+  // Acquire the parent material lock first.
+  // Keep lock ordering consistent with invoice issuance,
+  // fixed-price initialization and material status updates.
+  const material = await lockMaterialById(
+    client,
+    materialId
+  );
+
+  if (!material) {
+    return null;
+  }
+
+  // Lock the vehicle-specific price only after
+  // acquiring the parent material lock.
   const res = await client.query<MaterialVehiclePriceRow>(
     `SELECT
        mvp.id,
        mvp.material_id,
        mvp.vehicle_category,
        mvp.price_per_ft3::text AS price_per_ft3,
+       mvp.price_per_load::text AS price_per_load,
        mvp.version,
        mvp.updated_at,
        m.name AS material_name,
@@ -202,11 +390,14 @@ export async function lockMaterialVehiclePrice(
        m.pricing_type AS material_pricing_type,
        m.fixed_price_initialized AS material_fixed_price_initialized
      FROM public.material_vehicle_prices mvp
-     JOIN public.materials m ON m.id = mvp.material_id
-     WHERE mvp.material_id = $1 AND mvp.vehicle_category = $2
-     FOR UPDATE`,
+     JOIN public.materials m
+       ON m.id = mvp.material_id
+     WHERE mvp.material_id = $1
+       AND mvp.vehicle_category = $2
+     FOR UPDATE OF mvp`,
     [materialId, vehicleCategory]
   );
+
   return res.rows[0] ?? null;
 }
 
@@ -298,11 +489,14 @@ export async function updateMaterialVehiclePriceRow(
     vehicleCategory: VehicleCategory;
     newPrice: string;
     expectedVersion: number;
+    pricingUnit?: "FT3" | "LOAD";
   }
 ): Promise<MaterialVehiclePriceRow | null> {
+  const columnName =
+    params.pricingUnit === "LOAD" ? "price_per_load" : "price_per_ft3";
   const res = await client.query<MaterialVehiclePriceRow>(
     `UPDATE public.material_vehicle_prices
-     SET price_per_ft3 = $1,
+     SET ${columnName} = $1,
          version = version + 1
      WHERE material_id = $2 AND vehicle_category = $3 AND version = $4
      RETURNING
@@ -310,6 +504,7 @@ export async function updateMaterialVehiclePriceRow(
        material_id,
        vehicle_category,
        price_per_ft3::text AS price_per_ft3,
+       price_per_load::text AS price_per_load,
        version,
        updated_at`,
     [
@@ -414,7 +609,8 @@ export async function insertMaterialVehiclePriceRow(
   params: {
     materialId: number;
     vehicleCategory: VehicleCategory;
-    pricePerFt3: string;
+    pricePerFt3?: string | null;
+    pricePerLoad?: string | null;
   }
 ): Promise<MaterialVehiclePriceRow> {
   const res = await client.query<MaterialVehiclePriceRow>(
@@ -422,17 +618,24 @@ export async function insertMaterialVehiclePriceRow(
        material_id,
        vehicle_category,
        price_per_ft3,
+       price_per_load,
        version
-     ) VALUES ($1, $2, $3, 1)
+     ) VALUES ($1, $2, $3, $4, 1)
      RETURNING
        id,
        material_id,
        vehicle_category,
        price_per_ft3::text AS price_per_ft3,
+       price_per_load::text AS price_per_load,
        version,
        created_at,
        updated_at`,
-    [params.materialId, params.vehicleCategory, params.pricePerFt3]
+    [
+      params.materialId,
+      params.vehicleCategory,
+      params.pricePerFt3 ?? null,
+      params.pricePerLoad ?? null,
+    ]
   );
   return res.rows[0];
 }
@@ -505,6 +708,7 @@ export async function insertMaterialVehiclePriceHistory(
   params: {
     materialId: number;
     vehicleCategory: VehicleCategory;
+    pricingUnit?: "FT3" | "LOAD";
     oldPrice: string | null;
     newPrice: string;
     oldVersion: number | null;
@@ -513,6 +717,12 @@ export async function insertMaterialVehiclePriceHistory(
     reason: string;
   }
 ): Promise<void> {
+  const unit = params.pricingUnit ?? "FT3";
+  const oldFt3 = unit === "FT3" ? params.oldPrice : null;
+  const newFt3 = unit === "FT3" ? params.newPrice : null;
+  const oldLoad = unit === "LOAD" ? params.oldPrice : null;
+  const newLoad = unit === "LOAD" ? params.newPrice : null;
+
   await client.query(
     `INSERT INTO public.material_vehicle_price_history (
        material_id,
@@ -522,17 +732,23 @@ export async function insertMaterialVehiclePriceHistory(
        old_version,
        new_version,
        changed_by_user_id,
-       reason
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+       reason,
+       pricing_unit,
+       old_price_per_load,
+       new_price_per_load
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [
       params.materialId,
       params.vehicleCategory,
-      params.oldPrice,
-      params.newPrice,
+      oldFt3,
+      newFt3,
       params.oldVersion,
       params.newVersion,
       params.changedByUserId,
       params.reason,
+      unit,
+      oldLoad,
+      newLoad,
     ]
   );
 }
@@ -668,8 +884,11 @@ export async function listMaterialVehiclePriceHistory(
        m.code AS material_code,
        m.name AS material_name,
        mvph.vehicle_category,
+       mvph.pricing_unit,
        mvph.old_price_per_ft3::text AS old_price_per_ft3,
        mvph.new_price_per_ft3::text AS new_price_per_ft3,
+       mvph.old_price_per_load::text AS old_price_per_load,
+       mvph.new_price_per_load::text AS new_price_per_load,
        mvph.old_version,
        mvph.new_version,
        mvph.changed_by_user_id,

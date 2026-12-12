@@ -31,7 +31,7 @@ function getVerifiedLocalTestUrl(): string {
   if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
     throw new Error(`SAFETY ABORT: Host "${parsed.hostname}" must be local.`);
   }
-  if (parsed.port !== "55432" || parsed.pathname !== "/npr_test_db") {
+  if (parsed.port !== (process.env.NPR_TEST_APPROVED_PORT?.trim() || "55432") || parsed.pathname !== "/npr_test_db") {
     throw new Error(
       "SAFETY ABORT: Target must be 127.0.0.1:55432/npr_test_db."
     );

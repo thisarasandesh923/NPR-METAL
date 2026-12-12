@@ -20,10 +20,18 @@ import type {
   InvoicePaymentDto,
 } from "../invoices/invoices.types.js";
 import {
+  findActiveStaffActorById,
+  findExistingPaymentByIdempotencyKey,
+  findPaymentAdjustmentByIdempotencyKey,
+  findPaymentReceiptById,
+  findPaymentRecoveryStatusByIdempotencyKey,
+  findUserFullNameById,
   insertCashPayment,
   insertPaymentAdjustment,
   lockInvoicePaymentBounds,
   lockPaymentForAdjustment,
+  type PaymentReceiptDto,
+  type PaymentRecoveryStatusResult,
 } from "./payments.repository.js";
 import type {
   AdjustPaymentInput,
@@ -32,14 +40,16 @@ import type {
 
 function computeAdjustmentRequestHash(
   actorUserId: string,
-  input: AdjustPaymentInput
+  input: AdjustPaymentInput,
+  normalizedAmount: string
 ): string {
   const canonical = {
     actorUserId,
     paymentId: input.paymentId,
     adjustmentType: input.adjustmentType,
-    amount: String(input.amount).trim(),
+    amount: normalizedAmount,
     reason: input.reason.trim(),
+    performedByUserId: input.performedByUserId ?? actorUserId,
   };
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
@@ -145,6 +155,17 @@ export class PaymentsService {
     invoice: InvoiceDetailDto;
     replayed: boolean;
   }> {
+    const enforceDurableCutover =
+      process.env.DURABLE_INTENTS_ENFORCE_CUTOVER === "true" ||
+      (process.env.NODE_ENV?.trim().toLowerCase() === "production" &&
+        process.env.DURABLE_INTENTS_ENFORCE_CUTOVER !== "false");
+    if (enforceDurableCutover) {
+      throw new ConflictError(
+        "Direct legacy cash payment recording is disabled; use durable /api/payment-intents.",
+        "LEGACY_WRITE_DEPRECATED_USE_INTENTS"
+      );
+    }
+
     const amountCents = parsePositivePaymentCents(input.amount);
     const cashChange = calculateCashChange(input.amount, input.cashTendered);
     const requestHash = computePaymentRequestHash(actor.userId, input);
@@ -191,6 +212,49 @@ export class PaymentsService {
             replayed: true,
           };
         }
+      }
+
+      const amountFormatted = formatScaledDecimal(amountCents, 2);
+
+      // Permanent idempotency fallback when idempotency_records expired or was evicted
+      const permanentPayment = await findExistingPaymentByIdempotencyKey(
+        client,
+        input.idempotencyKey
+      );
+      if (permanentPayment) {
+        const normalizedNotes = input.notes?.trim() || null;
+        if (
+          permanentPayment.cashierUserId !== actor.userId ||
+          permanentPayment.invoiceId !== input.invoiceId ||
+          permanentPayment.amount !== amountFormatted ||
+          permanentPayment.cashTendered !== cashChange.cashTendered ||
+          (permanentPayment.notes ?? null) !== normalizedNotes
+        ) {
+          throw new ConflictError(
+            "Idempotency key has already been used for a different payment.",
+            "IDEMPOTENCY_CONFLICT"
+          );
+        }
+
+        const existingInvoice = await findInvoiceDetailById(
+          client,
+          permanentPayment.invoiceId
+        );
+        const existingPayment = existingInvoice?.payments.find(
+          (p) => p.id === permanentPayment.id
+        );
+        if (!existingInvoice || !existingPayment) {
+          throw new Error(
+            "Existing payment receipt could not be loaded during idempotent replay."
+          );
+        }
+        await client.query("COMMIT");
+        inTx = false;
+        return {
+          payment: existingPayment,
+          invoice: existingInvoice,
+          replayed: true,
+        };
       }
 
       const bounds = await lockInvoicePaymentBounds(client, input.invoiceId);
@@ -241,7 +305,10 @@ export class PaymentsService {
         );
       }
 
-      const amountFormatted = formatScaledDecimal(amountCents, 2);
+      const receivedByNameSnapshot = await findUserFullNameById(
+        client,
+        actor.userId
+      );
       const created = await insertCashPayment(client, {
         invoiceId: bounds.id,
         cashierUserId: actor.userId,
@@ -250,6 +317,17 @@ export class PaymentsService {
         notes: input.notes?.trim() || null,
         cashTendered: cashChange.cashTendered,
         changeReturned: cashChange.changeReturned,
+        previousBalanceSnapshot: formatScaledDecimal(remainingCents, 2),
+        resultingBalanceSnapshot: formatScaledDecimal(
+          remainingCents - amountCents,
+          2
+        ),
+        effectiveInvoiceLiabilitySnapshot: formatScaledDecimal(
+          effectiveTotalCents,
+          2
+        ),
+        receivedByNameSnapshot,
+        snapshotVersion: 1,
       });
 
       await insertAuthAuditLog(client, {
@@ -315,20 +393,40 @@ export class PaymentsService {
     invoice: InvoiceDetailDto;
     replayed: boolean;
   }> {
-    if (input.adjustmentType !== "ENTRY_REVERSAL") {
+    return this.adjustPayment(input, actor);
+  }
+
+  async adjustPayment(
+    input: AdjustPaymentInput,
+    actor: { userId: string; ipAddress: string }
+  ): Promise<{
+    adjustment: InvoicePaymentAdjustmentDto;
+    invoice: InvoiceDetailDto;
+    replayed: boolean;
+  }> {
+    if (
+      input.adjustmentType !== "ENTRY_REVERSAL" &&
+      input.adjustmentType !== "CASH_REFUND"
+    ) {
       throw new ValidationError(
-        "Only ENTRY_REVERSAL is enabled; CASH_REFUND policy awaits owner confirmation."
+        "Adjustment type must be either ENTRY_REVERSAL or CASH_REFUND."
       );
     }
 
     const amountCents = parsePositivePaymentCents(input.amount);
+    const amountFormatted = formatScaledDecimal(amountCents, 2);
     const trimmedReason = input.reason.trim();
     if (trimmedReason.length < 10) {
       throw new ValidationError(
         "Adjustment reason must be at least 10 characters."
       );
     }
-    const requestHash = computeAdjustmentRequestHash(actor.userId, input);
+    const performedByUserId = input.performedByUserId ?? actor.userId;
+    const requestHash = computeAdjustmentRequestHash(
+      actor.userId,
+      input,
+      amountFormatted
+    );
 
     const client = await this.pool.connect();
     let inTx = false;
@@ -370,6 +468,59 @@ export class PaymentsService {
         }
       }
 
+      // Permanent idempotency fallback after idempotency_records cache expiry
+      const existingAdjustment = await findPaymentAdjustmentByIdempotencyKey(
+        client,
+        input.idempotencyKey
+      );
+      if (existingAdjustment) {
+        if (
+          existingAdjustment.paymentId !== input.paymentId ||
+          existingAdjustment.authorizedByOwnerId !== actor.userId ||
+          existingAdjustment.performedByUserId !== performedByUserId ||
+          existingAdjustment.adjustmentType !== input.adjustmentType ||
+          existingAdjustment.adjustmentAmount !== amountFormatted ||
+          existingAdjustment.reason.trim() !== trimmedReason
+        ) {
+          throw new ConflictError(
+            "Idempotency key has already been used for a different payment adjustment.",
+            "IDEMPOTENCY_CONFLICT"
+          );
+        }
+
+        const replayedInvoice = await findInvoiceDetailById(
+          client,
+          existingAdjustment.invoiceId
+        );
+        const replayedAdjustment = replayedInvoice?.adjustments?.find(
+          (a) => a.id === existingAdjustment.id
+        );
+        if (!replayedInvoice || !replayedAdjustment) {
+          throw new Error(
+            "Persisted payment adjustment could not be reloaded for replay."
+          );
+        }
+        await client.query("COMMIT");
+        inTx = false;
+        return {
+          adjustment: replayedAdjustment,
+          invoice: replayedInvoice,
+          replayed: true,
+        };
+      }
+
+      if (performedByUserId !== actor.userId) {
+        const staffActor = await findActiveStaffActorById(
+          client,
+          performedByUserId
+        );
+        if (!staffActor) {
+          throw new ValidationError(
+            "Selected adjustment performer must be an active OWNER or CASHIER."
+          );
+        }
+      }
+
       const bounds = await lockPaymentForAdjustment(client, input.paymentId);
       if (!bounds) {
         throw new NotFoundError("Payment receipt not found.");
@@ -389,21 +540,21 @@ export class PaymentsService {
 
       if (reversibleCents <= 0n) {
         throw new ConflictError(
-          `Receipt ${bounds.receiptNumber} has already been fully reversed.`
+          `Receipt ${bounds.receiptNumber} has already been fully adjusted.`
         );
       }
 
       if (amountCents > reversibleCents) {
         throw new ValidationError(
-          `Reversal amount exceeds remaining reversible balance on receipt ${bounds.receiptNumber} (Rs. ${formatScaledDecimal(reversibleCents, 2)}).`
+          `Adjustment amount exceeds remaining adjustable balance on receipt ${bounds.receiptNumber} (Rs. ${formatScaledDecimal(reversibleCents, 2)}).`
         );
       }
 
-      const amountFormatted = formatScaledDecimal(amountCents, 2);
       const created = await insertPaymentAdjustment(client, {
         paymentId: bounds.paymentId,
         ownerUserId: actor.userId,
-        adjustmentType: "ENTRY_REVERSAL",
+        performedByUserId,
+        adjustmentType: input.adjustmentType,
         adjustmentAmount: amountFormatted,
         reason: trimmedReason,
         idempotencyKey: input.idempotencyKey,
@@ -420,7 +571,8 @@ export class PaymentsService {
           invoiceId: bounds.invoiceId,
           invoiceNumber: bounds.invoiceNumber,
           adjustmentNumber: created.adjustment_number,
-          adjustmentType: "ENTRY_REVERSAL",
+          adjustmentType: input.adjustmentType,
+          performedByUserId,
           amount: amountFormatted,
           reason: trimmedReason,
         },
@@ -464,6 +616,46 @@ export class PaymentsService {
     } finally {
       client.release();
     }
+  }
+
+  async getPaymentReceipt(paymentId: number): Promise<PaymentReceiptDto> {
+    if (!Number.isInteger(paymentId) || paymentId <= 0) {
+      throw new ValidationError("Valid payment ID is required.");
+    }
+    const receipt = await findPaymentReceiptById(this.pool, paymentId);
+    if (!receipt) {
+      throw new NotFoundError("Payment receipt not found.");
+    }
+    return receipt;
+  }
+
+  async getPaymentRecoveryStatus(params: {
+    idempotencyKey: string;
+    invoiceId: number;
+    actorUserId: string;
+  }): Promise<Exclude<PaymentRecoveryStatusResult, { status: "CONFLICT" }>> {
+    const key = params.idempotencyKey.trim();
+    if (key.length < 16 || key.length > 128) {
+      throw new ValidationError("Valid idempotency key is required.");
+    }
+    if (!Number.isInteger(params.invoiceId) || params.invoiceId <= 0) {
+      throw new ValidationError("Valid invoice ID is required.");
+    }
+
+    const result = await findPaymentRecoveryStatusByIdempotencyKey(this.pool, {
+      idempotencyKey: key,
+      invoiceId: params.invoiceId,
+      actorUserId: params.actorUserId,
+    });
+
+    if (result.status === "CONFLICT") {
+      throw new ConflictError(
+        "Idempotency key belongs to a different invoice or user.",
+        "IDEMPOTENCY_CONFLICT"
+      );
+    }
+
+    return result;
   }
 }
 

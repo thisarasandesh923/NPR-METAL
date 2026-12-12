@@ -1,6 +1,9 @@
 
 import type { InvoiceDetail } from "../../../types/billing.ts";
-import { formatLkr } from "../../../utils/formatters.ts";
+import {
+  formatItemMaterialWithVehicle,
+  formatLkr,
+} from "../../../utils/formatters.ts";
 
 interface InvoicePrintThermal80Props {
   invoice: InvoiceDetail;
@@ -185,10 +188,11 @@ export function InvoicePrintThermal80({
         {/* 4. Material Details */}
         <div className="divide-y divide-dashed divide-black/40">
           {invoice.items.map((item, idx) => {
-            const itemUnit =
+            const rawUnit =
               item.unitSnapshot ||
-              invoice.unitSnapshot ||
+              (invoice.unitSnapshot !== "MIXED" ? invoice.unitSnapshot : undefined) ||
               "m³";
+            const itemUnit = rawUnit === "LOAD" ? "Load" : rawUnit;
 
             const unitPriceNum = formatLkr(
               item.unitPrice
@@ -204,13 +208,18 @@ export function InvoicePrintThermal80({
                 className="py-2 text-[16px] font-normal leading-snug"
               >
                 <div className="break-words font-medium text-black">
-                  {idx + 1}. {item.materialName}
+                  {idx + 1}.{" "}
+                  {formatItemMaterialWithVehicle(
+                    item.materialName,
+                    item.vehicleCategorySnapshot,
+                    invoice.vehicleCategory
+                  )}
                 </div>
 
                 <div className="mt-0.5 flex items-baseline justify-between gap-1 tabular-nums">
                   <span className="text-black">
                     {item.quantity} {itemUnit} × Rs.{" "}
-                    {unitPriceNum}
+                    {unitPriceNum}/{itemUnit}
                   </span>
 
                   <span className="font-medium text-black">

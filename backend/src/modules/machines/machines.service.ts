@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import {
   ConflictError,
@@ -14,9 +15,18 @@ import {
   toAbsoluteMinuteRange,
 } from "../../utils/time.js";
 import {
+  findOperationalCorrectionByIdempotencyKey,
+  findOperationalCorrectionByOriginal,
   insertOperationalHistory,
+  insertOperationalRecordCorrection,
   type OperationalApprovalStatus,
 } from "../approvals/approvals.repository.js";
+import {
+  acquireIdempotencyLock,
+  deleteExpiredIdempotencyRecord,
+  findIdempotencyRecord,
+  insertIdempotencyRecord,
+} from "../invoices/invoices.repository.js";
 import { insertAuthAuditLog } from "../auth/auth.repository.js";
 import type { UserRole } from "../auth/auth.types.js";
 import { findWorkerById } from "../workers/workers.repository.js";
@@ -33,6 +43,8 @@ import {
   updateMachineWorkLogDraftRow,
 } from "./machines.repository.js";
 import type {
+  CorrectApprovedMachineLogInput,
+  CorrectApprovedMachineLogResult,
   MachineDto,
   MachineWorkLogDto,
   MachineWorkLogInput,
@@ -63,8 +75,10 @@ function parseScheduledHoursStr(
 export class MachinesService {
   constructor(private readonly pool: Pool) {}
 
-  async getMachines(includeInactive = false): Promise<MachineDto[]> {
-    return listMachines(this.pool, includeInactive);
+  async getMachines(
+    options: boolean | { includeInactive?: boolean; search?: string; isActive?: boolean } = false
+  ): Promise<MachineDto[]> {
+    return listMachines(this.pool, options);
   }
 
   async createMachine(
@@ -574,6 +588,258 @@ export class MachinesService {
       await client.query("COMMIT");
       inTx = false;
       return updated;
+    } catch (err) {
+      if (inTx) await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async correctApprovedLog(
+    id: number,
+    input: CorrectApprovedMachineLogInput,
+    actor: { ownerUserId: string; ipAddress: string }
+  ): Promise<CorrectApprovedMachineLogResult> {
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new ValidationError("Valid machine log ID is required.");
+    }
+    const trimmedReason = input.reason.trim();
+    if (trimmedReason.length < 10) {
+      throw new ValidationError("Correction reason must be at least 10 characters.");
+    }
+    const trimmedKey = input.idempotencyKey.trim();
+    if (trimmedKey.length < 16 || trimmedKey.length > 64) {
+      throw new ValidationError("Idempotency key must be between 16 and 64 characters.");
+    }
+    if (input.correctionType !== "VOID" && input.correctionType !== "REPLACEMENT") {
+      throw new ValidationError("correctionType must be VOID or REPLACEMENT.");
+    }
+    if (input.correctionType === "REPLACEMENT" && !input.replacement) {
+      throw new ValidationError("Replacement machine log payload is required for REPLACEMENT.");
+    }
+    if (input.correctionType === "VOID" && input.replacement) {
+      throw new ValidationError("Replacement payload is not allowed for VOID.");
+    }
+
+    const computedRepl = input.replacement
+      ? this.validateAndComputeLog(input.replacement)
+      : null;
+
+    const reqHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          actor: actor.ownerUserId,
+          recordType: "MACHINE_LOG",
+          id,
+          correctionType: input.correctionType,
+          reason: trimmedReason,
+          replacement: input.replacement ?? null,
+        })
+      )
+      .digest("hex");
+
+    const client = await this.pool.connect();
+    let inTx = false;
+    try {
+      await client.query("BEGIN");
+      inTx = true;
+
+      await acquireIdempotencyLock(client, "CORRECT_OPERATIONAL_RECORD", trimmedKey);
+      const existingIdem = await findIdempotencyRecord(client, trimmedKey);
+      if (existingIdem) {
+        if (existingIdem.expires_at.getTime() <= Date.now()) {
+          await deleteExpiredIdempotencyRecord(client, trimmedKey);
+        } else {
+          if (
+            existingIdem.operation_type !== "CORRECT_OPERATIONAL_RECORD" ||
+            existingIdem.actor_user_id !== actor.ownerUserId ||
+            existingIdem.request_hash !== reqHash
+          ) {
+            throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+          }
+          const payload = existingIdem.response_payload as CorrectApprovedMachineLogResult;
+          await client.query("COMMIT");
+          inTx = false;
+          return { ...payload, replayed: true };
+        }
+      }
+
+      const existingCorr = await findOperationalCorrectionByIdempotencyKey(client, trimmedKey);
+      if (existingCorr) {
+        if (
+          existingCorr.recordType !== "MACHINE_LOG" ||
+          existingCorr.originalRecordId !== id ||
+          existingCorr.authorizedByOwnerId !== actor.ownerUserId ||
+          existingCorr.correctionType !== input.correctionType ||
+          existingCorr.reason.trim() !== trimmedReason
+        ) {
+          throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+        }
+        const orig = (await findMachineWorkLogById(client, id))!;
+        const repl = existingCorr.replacementRecordId
+          ? await findMachineWorkLogById(client, existingCorr.replacementRecordId)
+          : null;
+        await client.query("COMMIT");
+        inTx = false;
+        return {
+          correction: existingCorr,
+          originalMachineLog: orig,
+          replacementMachineLog: repl,
+          replayed: true,
+        };
+      }
+
+      const current = await findMachineWorkLogById(client, id, true);
+      if (!current) throw new NotFoundError("Machine work log not found.");
+      if (current.approvalStatus !== "APPROVED") {
+        throw new ConflictError(
+          `Only APPROVED machine logs can be Owner-corrected (current status: ${current.approvalStatus}).`
+        );
+      }
+
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [`machine_log:${current.machineId}`]
+      );
+
+      const alreadyCorrected = await findOperationalCorrectionByOriginal(
+        client,
+        "MACHINE_LOG",
+        id
+      );
+      if (alreadyCorrected) {
+        throw new ConflictError(
+          `Machine work log #${id} has already been corrected (${alreadyCorrected.correctionNumber}).`
+        );
+      }
+
+      let replacementRecord: MachineWorkLogDto | null = null;
+      if (input.correctionType === "REPLACEMENT" && input.replacement && computedRepl) {
+        const replInput = input.replacement;
+        const machine = await findMachineById(client, replInput.machineId);
+        if (!machine || !machine.isActive) {
+          throw new ValidationError("Replacement machine is invalid or inactive.");
+        }
+        if (replInput.operatorWorkerId) {
+          const op = await findWorkerById(client, replInput.operatorWorkerId);
+          if (!op) throw new ValidationError("Replacement operator worker does not exist.");
+        }
+
+        const existing = await findAdjacentMachineIntervals(
+          client,
+          replInput.machineId,
+          replInput.workDate,
+          id
+        );
+        for (const row of existing) {
+          const other = toAbsoluteMinuteRange(
+            row.workDate,
+            row.startTime,
+            row.endTime,
+            row.crossesMidnight
+          );
+          if (rangesOverlap(computedRepl.absRange, other)) {
+            throw new ConflictError(
+              `Replacement machine log overlaps existing record (#${row.id} on ${row.workDate}).`
+            );
+          }
+        }
+
+        const replId = await insertMachineWorkLogDraft(client, {
+          workDate: replInput.workDate,
+          machineId: replInput.machineId,
+          operatorWorkerId: replInput.operatorWorkerId ?? null,
+          startTime: computedRepl.startTime,
+          endTime: computedRepl.endTime,
+          crossesMidnight: replInput.crossesMidnight,
+          downtimeMinutes: replInput.downtimeMinutes,
+          downtimeReason: replInput.downtimeReason?.trim() || null,
+          netOperatingHours: computedRepl.netOperatingHours,
+          scheduledHours: computedRepl.scheduledHours,
+          remarks: replInput.remarks?.trim() || null,
+          enteredByUserId: actor.ownerUserId,
+        });
+        await transitionMachineWorkLogStatus(client, {
+          id: replId,
+          expectedVersion: 1,
+          nextStatus: "SUBMITTED",
+        });
+        await transitionMachineWorkLogStatus(client, {
+          id: replId,
+          expectedVersion: 2,
+          nextStatus: "APPROVED",
+          reviewerOwnerId: actor.ownerUserId,
+          reason: `Replacement for #${id}: ${trimmedReason}`,
+        });
+        replacementRecord = (await findMachineWorkLogById(client, replId))!;
+        await insertOperationalHistory(client, {
+          recordType: "MACHINE_LOG",
+          recordId: replId,
+          action: "APPROVED",
+          fromStatus: "DRAFT",
+          toStatus: "APPROVED",
+          actorUserId: actor.ownerUserId,
+          reason: `Approved replacement for machine log #${id}: ${trimmedReason}`,
+          snapshot: replacementRecord as unknown as Record<string, unknown>,
+        });
+      }
+
+      const correction = await insertOperationalRecordCorrection(client, {
+        recordType: "MACHINE_LOG",
+        originalRecordId: id,
+        correctionType: input.correctionType,
+        replacementRecordId: replacementRecord ? replacementRecord.id : null,
+        authorizedByOwnerId: actor.ownerUserId,
+        reason: trimmedReason,
+        idempotencyKey: trimmedKey,
+      });
+
+      const updatedOriginal = (await findMachineWorkLogById(client, id))!;
+      await insertOperationalHistory(client, {
+        recordType: "MACHINE_LOG",
+        recordId: id,
+        action: input.correctionType === "VOID" ? "VOIDED" : "CORRECTED",
+        fromStatus: "APPROVED",
+        toStatus: "APPROVED",
+        actorUserId: actor.ownerUserId,
+        reason: `${correction.correctionNumber}: ${trimmedReason}`,
+        snapshot: updatedOriginal as unknown as Record<string, unknown>,
+      });
+
+      await insertAuthAuditLog(client, {
+        userId: actor.ownerUserId,
+        action: "CORRECT_APPROVED_MACHINE_LOG",
+        entityType: "MACHINE_LOG",
+        entityId: String(id),
+        details: {
+          correctionNumber: correction.correctionNumber,
+          correctionType: input.correctionType,
+          replacementRecordId: replacementRecord?.id ?? null,
+          reason: trimmedReason,
+        },
+        ipAddress: actor.ipAddress,
+      });
+
+      const responsePayload: CorrectApprovedMachineLogResult = {
+        correction,
+        originalMachineLog: updatedOriginal,
+        replacementMachineLog: replacementRecord,
+        replayed: false,
+      };
+
+      await insertIdempotencyRecord(client, {
+        idempotencyKey: trimmedKey,
+        operationType: "CORRECT_OPERATIONAL_RECORD",
+        requestHash: reqHash,
+        responseStatus: 201,
+        responsePayload,
+        actorUserId: actor.ownerUserId,
+      });
+
+      await client.query("COMMIT");
+      inTx = false;
+      return responsePayload;
     } catch (err) {
       if (inTx) await client.query("ROLLBACK").catch(() => {});
       throw err;

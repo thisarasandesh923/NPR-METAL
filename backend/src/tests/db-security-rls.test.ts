@@ -27,7 +27,7 @@ function getVerifiedLocalTestUrl(): string {
   if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
     throw new Error(`SAFETY ABORT: Host "${parsed.hostname}" must be local.`);
   }
-  if (parsed.port !== "55432" || parsed.pathname !== "/npr_test_db") {
+  if (parsed.port !== (process.env.NPR_TEST_APPROVED_PORT?.trim() || "55432") || parsed.pathname !== "/npr_test_db") {
     throw new Error("SAFETY ABORT: Target must be 127.0.0.1:55432/npr_test_db.");
   }
   return testUrl;
@@ -476,7 +476,14 @@ describe("Phase 2B3B / 2C — PostgreSQL 17 Supabase Security Hardening, RLS & R
         [invId]
       );
       const p = await c.query<{ id: string }>(
-        "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 10000.00, $3) RETURNING id",
+        `INSERT INTO payments (
+           invoice_id, cashier_user_id, amount, idempotency_key,
+           previous_balance_snapshot, resulting_balance_snapshot,
+           effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+         )
+         SELECT $1, $2, 10000.00, $3, 19000.00, 9000.00, 19000.00, u.full_name, 1
+         FROM public.users u WHERE u.id = $2
+         RETURNING id`,
         [invId, cashierId, randomUUID()]
       );
       payId = p.rows[0].id;

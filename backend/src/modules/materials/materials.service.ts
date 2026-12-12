@@ -37,6 +37,7 @@ import type {
   MaterialPriceHistoryFilters,
   MaterialRow,
   MaterialVehiclePriceDto,
+  PricingUnit,
   UpdateMaterialPriceInput,
   UpdateMaterialStatusInput,
   VehicleCategory,
@@ -74,7 +75,9 @@ function parsePositivePriceStr(raw: string | number, fieldLabel: string): string
 function mapMaterialRow(row: MaterialRow): MaterialCatalogItem {
   let vehiclePricesList: Array<{
     vehicleCategory: VehicleCategory;
+    pricingUnit?: PricingUnit;
     pricePerFt3: string | null;
+    pricePerLoad?: string | null;
     version: number;
     updatedAt: string;
   }> = [];
@@ -89,13 +92,17 @@ function mapMaterialRow(row: MaterialRow): MaterialCatalogItem {
     }
   }
 
+  const isFixed = (row.pricing_type ?? "VARIABLE") === "FIXED";
+  const effectiveUnit: PricingUnit = isFixed ? "LOAD" : "FT3";
   const tractor = vehiclePricesList.find((v) => v.vehicleCategory === "TRACTOR");
   const tipper = vehiclePricesList.find((v) => v.vehicleCategory === "TIPPER");
 
   const tractorDto: MaterialVehiclePriceDto | null = tractor
     ? {
         vehicleCategory: "TRACTOR",
-        pricePerFt3: tractor.pricePerFt3,
+        pricingUnit: tractor.pricingUnit ?? effectiveUnit,
+        pricePerFt3: isFixed ? null : (tractor.pricePerFt3 ?? null),
+        pricePerLoad: isFixed ? (tractor.pricePerLoad ?? null) : null,
         version: tractor.version,
         updatedAt:
           typeof tractor.updatedAt === "string"
@@ -107,7 +114,9 @@ function mapMaterialRow(row: MaterialRow): MaterialCatalogItem {
   const tipperDto: MaterialVehiclePriceDto | null = tipper
     ? {
         vehicleCategory: "TIPPER",
-        pricePerFt3: tipper.pricePerFt3,
+        pricingUnit: tipper.pricingUnit ?? effectiveUnit,
+        pricePerFt3: isFixed ? null : (tipper.pricePerFt3 ?? null),
+        pricePerLoad: isFixed ? (tipper.pricePerLoad ?? null) : null,
         version: tipper.version,
         updatedAt:
           typeof tipper.updatedAt === "string"
@@ -121,6 +130,7 @@ function mapMaterialRow(row: MaterialRow): MaterialCatalogItem {
     code: row.code,
     name: row.name,
     unit: row.unit,
+    pricingUnit: effectiveUnit,
     currentUnitPrice: row.current_unit_price,
     isActive: row.is_active,
     pricingType: row.pricing_type ?? "VARIABLE",
@@ -137,8 +147,10 @@ function mapMaterialRow(row: MaterialRow): MaterialCatalogItem {
       TRACTOR: tractorDto,
       TIPPER: tipperDto,
     },
-    tractorPricePerFt3: tractorDto?.pricePerFt3 ?? null,
-    tipperPricePerFt3: tipperDto?.pricePerFt3 ?? null,
+    tractorPricePerFt3: isFixed ? null : (tractorDto?.pricePerFt3 ?? null),
+    tipperPricePerFt3: isFixed ? null : (tipperDto?.pricePerFt3 ?? null),
+    tractorPricePerLoad: isFixed ? (tractorDto?.pricePerLoad ?? null) : null,
+    tipperPricePerLoad: isFixed ? (tipperDto?.pricePerLoad ?? null) : null,
   };
 }
 
@@ -294,13 +306,17 @@ export class MaterialsService {
 
       const tractorDto: MaterialVehiclePriceDto = {
         vehicleCategory: "TRACTOR",
+        pricingUnit: "FT3",
         pricePerFt3: tractorRow.price_per_ft3,
+        pricePerLoad: null,
         version: tractorRow.version,
         updatedAt: tractorRow.updated_at.toISOString(),
       };
       const tipperDto: MaterialVehiclePriceDto = {
         vehicleCategory: "TIPPER",
+        pricingUnit: "FT3",
         pricePerFt3: tipperRow.price_per_ft3,
+        pricePerLoad: null,
         version: tipperRow.version,
         updatedAt: tipperRow.updated_at.toISOString(),
       };
@@ -310,6 +326,7 @@ export class MaterialsService {
         code: created.code,
         name: created.name,
         unit: created.unit,
+        pricingUnit: "FT3",
         currentUnitPrice: created.current_unit_price,
         isActive: created.is_active,
         pricingType: created.pricing_type ?? "VARIABLE",
@@ -329,6 +346,8 @@ export class MaterialsService {
         },
         tractorPricePerFt3: tractorDto.pricePerFt3,
         tipperPricePerFt3: tipperDto.pricePerFt3,
+        tractorPricePerLoad: null,
+        tipperPricePerLoad: null,
       };
     } catch (err) {
       if (inTx) {
@@ -358,23 +377,34 @@ export class MaterialsService {
         normFilters,
         normFilters.limit ?? 100
       );
-      return rows.map((row) => ({
-        id: Number(row.id),
-        materialId: row.material_id,
-        materialCode: row.material_code,
-        materialName: row.material_name,
-        oldPrice: row.old_price_per_ft3,
-        newPrice: row.new_price_per_ft3,
-        oldVersion: row.old_version,
-        newVersion: row.new_version,
-        changedByUserId: row.changed_by_user_id,
-        changedByUsername: row.changed_by_username,
-        changedByName: row.changed_by_name,
-        changedByRole: row.changed_by_role,
-        reason: row.reason,
-        createdAt: row.created_at.toISOString(),
-        vehicleCategory: row.vehicle_category,
-      }));
+      return rows.map((row) => {
+        const pricingUnit: PricingUnit =
+          row.pricing_unit === "LOAD" ? "LOAD" : "FT3";
+        return {
+          id: Number(row.id),
+          materialId: row.material_id,
+          materialCode: row.material_code,
+          materialName: row.material_name,
+          oldPrice:
+            pricingUnit === "LOAD"
+              ? (row.old_price_per_load ?? null)
+              : (row.old_price_per_ft3 ?? null),
+          newPrice:
+            (pricingUnit === "LOAD"
+              ? row.new_price_per_load
+              : row.new_price_per_ft3) ?? "0.00",
+          oldVersion: row.old_version,
+          newVersion: row.new_version,
+          changedByUserId: row.changed_by_user_id,
+          changedByUsername: row.changed_by_username,
+          changedByName: row.changed_by_name,
+          changedByRole: row.changed_by_role,
+          reason: row.reason,
+          createdAt: row.created_at.toISOString(),
+          vehicleCategory: row.vehicle_category,
+          pricingUnit,
+        };
+      });
     }
 
     const rows = await listMaterialPriceHistory(this.pool, normFilters, normFilters.limit ?? 100);
@@ -392,6 +422,7 @@ export class MaterialsService {
       reason: row.reason,
       createdAt: row.created_at.toISOString(),
       vehicleCategory: row.vehicle_category ?? null,
+      pricingUnit: "FT3" as const,
     }));
   }
 
@@ -416,13 +447,22 @@ export class MaterialsService {
       throw new ValidationError("User identifier is required.");
     }
 
+    if (
+      "tractorPricePerFt3" in (input as unknown as Record<string, unknown>) ||
+      "tipperPricePerFt3" in (input as unknown as Record<string, unknown>)
+    ) {
+      throw new ValidationError(
+        "Fixed materials use per-load pricing. Provide tractorPricePerLoad and tipperPricePerLoad (Rs./Load); ft³ initialization fields are not accepted."
+      );
+    }
+
     const tractorPriceStr = parsePositivePriceStr(
-      input.tractorPricePerFt3,
-      "Tractor price (Rs./ft³)"
+      input.tractorPricePerLoad,
+      "Full Tractor load price (Rs./Load)"
     );
     const tipperPriceStr = parsePositivePriceStr(
-      input.tipperPricePerFt3,
-      "Tipper price (Rs./ft³)"
+      input.tipperPricePerLoad,
+      "Full Tipper load price (Rs./Load)"
     );
     const reason = validateReasonText(input.reason, "Initialization reason");
 
@@ -496,13 +536,15 @@ export class MaterialsService {
         ? await updateMaterialVehiclePriceRow(client, {
             materialId: current.id,
             vehicleCategory: "TRACTOR",
+            pricingUnit: "LOAD",
             newPrice: tractorPriceStr,
             expectedVersion: existingTractor.version,
           })
         : await insertMaterialVehiclePriceRow(client, {
             materialId: current.id,
             vehicleCategory: "TRACTOR",
-            pricePerFt3: tractorPriceStr,
+            pricePerFt3: null,
+            pricePerLoad: tractorPriceStr,
           });
 
       if (!updatedTractor) {
@@ -516,13 +558,15 @@ export class MaterialsService {
         ? await updateMaterialVehiclePriceRow(client, {
             materialId: current.id,
             vehicleCategory: "TIPPER",
+            pricingUnit: "LOAD",
             newPrice: tipperPriceStr,
             expectedVersion: existingTipper.version,
           })
         : await insertMaterialVehiclePriceRow(client, {
             materialId: current.id,
             vehicleCategory: "TIPPER",
-            pricePerFt3: tipperPriceStr,
+            pricePerFt3: null,
+            pricePerLoad: tipperPriceStr,
           });
 
       if (!updatedTipper) {
@@ -553,7 +597,8 @@ export class MaterialsService {
       await insertMaterialVehiclePriceHistory(client, {
         materialId: current.id,
         vehicleCategory: "TRACTOR",
-        oldPrice: existingTractor?.price_per_ft3 ?? null,
+        pricingUnit: "LOAD",
+        oldPrice: existingTractor?.price_per_load ?? null,
         newPrice: tractorPriceStr,
         oldVersion: existingTractor?.version ?? null,
         newVersion: updatedTractor.version,
@@ -564,7 +609,8 @@ export class MaterialsService {
       await insertMaterialVehiclePriceHistory(client, {
         materialId: current.id,
         vehicleCategory: "TIPPER",
-        oldPrice: existingTipper?.price_per_ft3 ?? null,
+        pricingUnit: "LOAD",
+        oldPrice: existingTipper?.price_per_load ?? null,
         newPrice: tipperPriceStr,
         oldVersion: existingTipper?.version ?? null,
         newVersion: updatedTipper.version,
@@ -582,13 +628,14 @@ export class MaterialsService {
           materialCode: current.code,
           materialName: current.name,
           pricingType: "FIXED",
+          pricingUnit: "LOAD",
           oldIsActive: current.is_active,
           newIsActive: targetIsActive,
-          oldTractorPrice: existingTractor?.price_per_ft3 ?? null,
+          oldTractorPrice: existingTractor?.price_per_load ?? null,
           newTractorPrice: tractorPriceStr,
           oldTractorVersion: existingTractor?.version ?? null,
           newTractorVersion: updatedTractor.version,
-          oldTipperPrice: existingTipper?.price_per_ft3 ?? null,
+          oldTipperPrice: existingTipper?.price_per_load ?? null,
           newTipperPrice: tipperPriceStr,
           oldTipperVersion: existingTipper?.version ?? null,
           newTipperVersion: updatedTipper.version,
@@ -616,13 +663,17 @@ export class MaterialsService {
       if (!target) {
         const tractorDto: MaterialVehiclePriceDto = {
           vehicleCategory: "TRACTOR",
-          pricePerFt3: updatedTractor.price_per_ft3,
+          pricingUnit: "LOAD",
+          pricePerFt3: null,
+          pricePerLoad: updatedTractor.price_per_load ?? tractorPriceStr,
           version: updatedTractor.version,
           updatedAt: updatedTractor.updated_at.toISOString(),
         };
         const tipperDto: MaterialVehiclePriceDto = {
           vehicleCategory: "TIPPER",
-          pricePerFt3: updatedTipper.price_per_ft3,
+          pricingUnit: "LOAD",
+          pricePerFt3: null,
+          pricePerLoad: updatedTipper.price_per_load ?? tipperPriceStr,
           version: updatedTipper.version,
           updatedAt: updatedTipper.updated_at.toISOString(),
         };
@@ -632,8 +683,10 @@ export class MaterialsService {
             TRACTOR: tractorDto,
             TIPPER: tipperDto,
           },
-          tractorPricePerFt3: tractorDto.pricePerFt3,
-          tipperPricePerFt3: tipperDto.pricePerFt3,
+          tractorPricePerFt3: null,
+          tipperPricePerFt3: null,
+          tractorPricePerLoad: tractorDto.pricePerLoad,
+          tipperPricePerLoad: tipperDto.pricePerLoad,
         };
       }
 
@@ -763,17 +816,17 @@ export class MaterialsService {
           (r) => r.vehicle_category === "TIPPER"
         );
         const hasValidTractor =
-          tractorRow?.price_per_ft3 !== null &&
-          tractorRow?.price_per_ft3 !== undefined &&
-          parseScaledDecimal(tractorRow.price_per_ft3, 2, "Tractor price") > 0n;
+          tractorRow?.price_per_load !== null &&
+          tractorRow?.price_per_load !== undefined &&
+          parseScaledDecimal(tractorRow.price_per_load, 2, "Tractor load price") > 0n;
         const hasValidTipper =
-          tipperRow?.price_per_ft3 !== null &&
-          tipperRow?.price_per_ft3 !== undefined &&
-          parseScaledDecimal(tipperRow.price_per_ft3, 2, "Tipper price") > 0n;
+          tipperRow?.price_per_load !== null &&
+          tipperRow?.price_per_load !== undefined &&
+          parseScaledDecimal(tipperRow.price_per_load, 2, "Tipper load price") > 0n;
 
         if (!hasValidTractor || !hasValidTipper) {
           throw new ValidationError(
-            "Cannot activate a fixed-price material without valid positive Tractor and Tipper prices."
+            "Cannot activate a fixed-price material without valid positive Full Tractor and Full Tipper load prices."
           );
         }
       }
@@ -851,7 +904,9 @@ export class MaterialsService {
         {
           materialId: input.materialId,
           vehicleCategory: input.vehicleCategory,
+          pricingUnit: input.pricingUnit,
           newPrice: input.newPrice,
+          newLoadPrice: input.newLoadPrice,
           reason: input.reason,
           expectedVersion: input.expectedVersion,
           isActive: input.isActive,
@@ -861,6 +916,9 @@ export class MaterialsService {
     }
 
     // Legacy price update (materials.current_unit_price)
+    if (input.newPrice === undefined) {
+      throw new ValidationError("Selling price is required.");
+    }
     const reason = validateReasonText(input.reason, "Price change reason");
     let newPriceCents: bigint;
     try {
@@ -904,7 +962,7 @@ export class MaterialsService {
           );
         }
         throw new ValidationError(
-          "Fixed-price materials cannot use legacy price updates. Update Tractor or Tipper ft³ prices specifically."
+          "Fixed-price materials cannot use legacy price updates. Update Tractor or Tipper Rs./Load prices specifically."
         );
       }
 
@@ -997,7 +1055,9 @@ export class MaterialsService {
     input: {
       materialId: number;
       vehicleCategory: VehicleCategory;
-      newPrice: string | number;
+      pricingUnit?: PricingUnit;
+      newPrice?: string | number;
+      newLoadPrice?: string | number;
       reason: string;
       expectedVersion: number;
       isActive?: boolean;
@@ -1011,9 +1071,33 @@ export class MaterialsService {
     }
   ): Promise<MaterialCatalogItem> {
     const reason = validateReasonText(input.reason, "Price change reason");
+
+    if (input.newPrice !== undefined && input.newLoadPrice !== undefined) {
+      let a: bigint;
+      let b: bigint;
+      try {
+        a = parseScaledDecimal(input.newPrice, 2, "Selling price");
+        b = parseScaledDecimal(input.newLoadPrice, 2, "Load selling price");
+      } catch (err) {
+        throw new ValidationError(
+          err instanceof Error ? err.message : "Invalid selling price."
+        );
+      }
+      if (a !== b) {
+        throw new ValidationError(
+          "Conflicting newPrice and newLoadPrice values supplied."
+        );
+      }
+    }
+
+    const rawPrice = input.newLoadPrice ?? input.newPrice;
+    if (rawPrice === undefined) {
+      throw new ValidationError("Selling price is required.");
+    }
+
     let newPriceCents: bigint;
     try {
-      newPriceCents = parseScaledDecimal(input.newPrice, 2, "Selling price");
+      newPriceCents = parseScaledDecimal(rawPrice, 2, "Selling price");
     } catch (err) {
       throw new ValidationError(
         err instanceof Error ? err.message : "Invalid selling price."
@@ -1067,16 +1151,36 @@ export class MaterialsService {
 
       const pricingType = current.material_pricing_type ?? "VARIABLE";
       const fixedInitialized = Boolean(current.material_fixed_price_initialized);
-      if (pricingType === "FIXED" && !fixedInitialized) {
-        if (actor.role !== "OWNER") {
-          throw new ForbiddenError(
-            "Fixed pricing must be initialized or confirmed by the Owner before Cashiers can modify it."
+      if (pricingType === "FIXED") {
+        if (!fixedInitialized) {
+          if (actor.role !== "OWNER") {
+            throw new ForbiddenError(
+              "Fixed pricing must be initialized or confirmed by the Owner before Cashiers can modify it."
+            );
+          }
+          throw new ValidationError(
+            "Please complete Owner fixed-price initialization for both Tractor and Tipper before editing individual fixed load prices."
           );
         }
+        if (
+          input.pricingUnit === "FT3" ||
+          (input.pricingUnit !== "LOAD" && input.newLoadPrice === undefined)
+        ) {
+          throw new ValidationError(
+            "Fixed-price materials require explicit per-load pricing (pricingUnit: 'LOAD' or newLoadPrice). Legacy ft³ price updates are rejected."
+          );
+        }
+      } else if (
+        input.pricingUnit === "LOAD" ||
+        input.newLoadPrice !== undefined
+      ) {
         throw new ValidationError(
-          "Please complete Owner fixed-price initialization for both Tractor and Tipper before editing individual fixed prices."
+          "Variable materials use per-ft³ pricing (pricingUnit: 'FT3') and cannot accept per-load price updates."
         );
       }
+
+      const effectivePricingUnit: PricingUnit =
+        pricingType === "FIXED" ? "LOAD" : "FT3";
 
       const targetIsActive: boolean =
         input.isActive !== undefined ? input.isActive : Boolean(current.material_is_active);
@@ -1086,9 +1190,14 @@ export class MaterialsService {
         await setMaterialActiveStatus(client, input.materialId, targetIsActive);
       }
 
+      const currentPriceRaw =
+        effectivePricingUnit === "LOAD"
+          ? current.price_per_load ?? null
+          : current.price_per_ft3;
+
       const oldPriceCents =
-        current.price_per_ft3 !== null
-          ? parseScaledDecimal(current.price_per_ft3, 2, "Current price")
+        currentPriceRaw !== null && currentPriceRaw !== undefined
+          ? parseScaledDecimal(currentPriceRaw, 2, "Current price")
           : null;
 
       if (
@@ -1104,6 +1213,7 @@ export class MaterialsService {
       const updated = await updateMaterialVehiclePriceRow(client, {
         materialId: input.materialId,
         vehicleCategory: input.vehicleCategory,
+        pricingUnit: effectivePricingUnit,
         newPrice: newPriceStr,
         expectedVersion: input.expectedVersion,
       });
@@ -1118,7 +1228,8 @@ export class MaterialsService {
       await insertMaterialVehiclePriceHistory(client, {
         materialId: input.materialId,
         vehicleCategory: input.vehicleCategory,
-        oldPrice: current.price_per_ft3,
+        pricingUnit: effectivePricingUnit,
+        oldPrice: currentPriceRaw,
         newPrice: newPriceStr,
         oldVersion: current.version,
         newVersion: updated.version,
@@ -1136,8 +1247,9 @@ export class MaterialsService {
           materialCode: current.material_code,
           materialName: current.material_name,
           pricingType,
+          pricingUnit: effectivePricingUnit,
           vehicleCategory: input.vehicleCategory,
-          oldPrice: current.price_per_ft3,
+          oldPrice: currentPriceRaw,
           newPrice: newPriceStr,
           oldIsActive: current.material_is_active,
           newIsActive: targetIsActive,
@@ -1166,11 +1278,24 @@ export class MaterialsService {
       }
 
       if (!target) {
+        const dtoForUpdated: MaterialVehiclePriceDto = {
+          vehicleCategory: input.vehicleCategory,
+          pricingUnit: effectivePricingUnit,
+          pricePerFt3:
+            effectivePricingUnit === "FT3" ? updated.price_per_ft3 : null,
+          pricePerLoad:
+            effectivePricingUnit === "LOAD"
+              ? (updated.price_per_load ?? newPriceStr)
+              : null,
+          version: updated.version,
+          updatedAt: updated.updated_at.toISOString(),
+        };
         target = {
           id: current.material_id,
           code: current.material_code ?? "",
           name: current.material_name ?? "",
           unit: "m³",
+          pricingUnit: effectivePricingUnit,
           currentUnitPrice: "0.00",
           isActive: targetIsActive,
           pricingType,
@@ -1180,21 +1305,27 @@ export class MaterialsService {
           version: updated.version,
           updatedAt: updated.updated_at.toISOString(),
           vehiclePrices: {
-            TRACTOR: input.vehicleCategory === "TRACTOR" ? {
-              vehicleCategory: "TRACTOR",
-              pricePerFt3: updated.price_per_ft3,
-              version: updated.version,
-              updatedAt: updated.updated_at.toISOString(),
-            } : null,
-            TIPPER: input.vehicleCategory === "TIPPER" ? {
-              vehicleCategory: "TIPPER",
-              pricePerFt3: updated.price_per_ft3,
-              version: updated.version,
-              updatedAt: updated.updated_at.toISOString(),
-            } : null,
+            TRACTOR:
+              input.vehicleCategory === "TRACTOR" ? dtoForUpdated : null,
+            TIPPER:
+              input.vehicleCategory === "TIPPER" ? dtoForUpdated : null,
           },
-          tractorPricePerFt3: input.vehicleCategory === "TRACTOR" ? updated.price_per_ft3 : null,
-          tipperPricePerFt3: input.vehicleCategory === "TIPPER" ? updated.price_per_ft3 : null,
+          tractorPricePerFt3:
+            effectivePricingUnit === "FT3" && input.vehicleCategory === "TRACTOR"
+              ? updated.price_per_ft3
+              : null,
+          tipperPricePerFt3:
+            effectivePricingUnit === "FT3" && input.vehicleCategory === "TIPPER"
+              ? updated.price_per_ft3
+              : null,
+          tractorPricePerLoad:
+            effectivePricingUnit === "LOAD" && input.vehicleCategory === "TRACTOR"
+              ? (updated.price_per_load ?? newPriceStr)
+              : null,
+          tipperPricePerLoad:
+            effectivePricingUnit === "LOAD" && input.vehicleCategory === "TIPPER"
+              ? (updated.price_per_load ?? newPriceStr)
+              : null,
         };
       }
       return target;

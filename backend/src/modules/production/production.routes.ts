@@ -16,6 +16,7 @@ export function createProductionRouter(
   router.post("/:id/submit", requireAuth, requireRole("OWNER", "CASHIER"), controller.submit);
   router.post("/:id/cancel", requireAuth, requireRole("OWNER", "CASHIER"), controller.cancel);
   router.post("/:id/review", requireAuth, requireRole("OWNER"), controller.review);
+  router.post("/:id/correct", requireAuth, requireRole("OWNER"), controller.correct);
 
   return router;
 }

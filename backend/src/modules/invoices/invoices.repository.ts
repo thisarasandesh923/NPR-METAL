@@ -1,6 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import type {
+  InvoiceCreditNoteDto,
   InvoiceDetailDto,
+  InvoiceHeaderVehicleCategory,
   InvoiceItemDto,
   InvoicePaymentDto,
   InvoiceStatus,
@@ -43,6 +45,11 @@ interface InvoiceLedgerRow {
   vehicle_category: string | null;
   unit_snapshot: string | null;
   invoice_remarks?: string | null;
+  refund_due_to_customer?: string | null;
+  replaced_from_invoice_id?: string | number | null;
+  replaced_from_invoice_number?: string | null;
+  replaced_by_invoice_id?: string | number | null;
+  replaced_by_invoice_number?: string | null;
 }
 
 interface InvoiceItemRow {
@@ -104,7 +111,7 @@ function mapSummaryRow(row: InvoiceLedgerRow): InvoiceSummaryDto {
     issuedByName: row.issued_by_name,
     issuedAt: row.issued_at.toISOString(),
     businessDate: formatDateOnly(row.business_date),
-    vehicleCategory: (row.vehicle_category as VehicleCategory) || null,
+    vehicleCategory: (row.vehicle_category as InvoiceHeaderVehicleCategory) || null,
     unitSnapshot: row.unit_snapshot || "m³",
     remarks: row.invoice_remarks ?? null,
     invoiceRemarks: row.invoice_remarks ?? null,
@@ -206,6 +213,8 @@ export async function insertDraftInvoice(
     vehicleCategory?: string | null;
     unitSnapshot?: string | null;
     invoiceRemarks?: string | null;
+    invoiceIssuanceIntentId?: string | null;
+    replacedFromInvoiceId?: number | null;
   }
 ): Promise<{ id: number; invoiceNumber: string }> {
   const res = await client.query<{ id: string | number; invoice_number: string }>(
@@ -222,8 +231,10 @@ export async function insertDraftInvoice(
        issued_by_user_id,
        vehicle_category,
        unit_snapshot,
-       invoice_remarks
-     ) VALUES ($1, $2, $3, $4, $5, $6, 0.00, $6, 'DRAFT', $7, $8, $9, $10)
+       invoice_remarks,
+       invoice_issuance_intent_id,
+       replaced_from_invoice_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, 0.00, $6, 'DRAFT', $7, $8, $9, $10, $11, $12)
      RETURNING id, invoice_number`,
     [
       params.customerId,
@@ -236,6 +247,8 @@ export async function insertDraftInvoice(
       params.vehicleCategory ?? null,
       params.unitSnapshot ?? null,
       params.invoiceRemarks ?? null,
+      params.invoiceIssuanceIntentId ?? null,
+      params.replacedFromInvoiceId ?? null,
     ]
   );
   return {
@@ -392,9 +405,17 @@ export async function findInvoiceDetailById(
        ilv.business_date::text AS business_date,
        ilv.vehicle_category,
        ilv.unit_snapshot,
-       ilv.invoice_remarks
+       ilv.invoice_remarks,
+       ilv.refund_due_to_customer::text AS refund_due_to_customer,
+       i.replaced_from_invoice_id,
+       orig.invoice_number AS replaced_from_invoice_number,
+       repl.id AS replaced_by_invoice_id,
+       repl.invoice_number AS replaced_by_invoice_number
      FROM public.invoice_ledger_view ilv
      JOIN public.users u ON u.id = ilv.issued_by_user_id
+     JOIN public.invoices i ON i.id = ilv.invoice_id
+     LEFT JOIN public.invoices orig ON orig.id = i.replaced_from_invoice_id
+     LEFT JOIN public.invoices repl ON repl.replaced_from_invoice_id = i.id
      WHERE ilv.invoice_id = $1
      LIMIT 1`,
     [invoiceId]
@@ -441,16 +462,23 @@ export async function findInvoiceDetailById(
     [invoiceId]
   );
 
-  const items: InvoiceItemDto[] = itemsRes.rows.map((r) => ({
-    id: Number(r.id),
-    materialId: r.material_id,
-    materialName: r.material_name_snapshot,
-    quantity: r.quantity,
-    unitPrice: r.unit_price,
-    lineTotal: r.line_total,
-    unitSnapshot: r.unit_snapshot || "m³",
-    vehicleCategorySnapshot: (r.vehicle_category_snapshot as VehicleCategory) || null,
-  }));
+  const items: InvoiceItemDto[] = itemsRes.rows.map((r) => {
+    const unitSnapshot = r.unit_snapshot || "m³";
+    const formattedQty =
+      unitSnapshot === "LOAD" && /^\d+\.\d{2}0$/.test(r.quantity)
+        ? r.quantity.slice(0, -1)
+        : r.quantity;
+    return {
+      id: Number(r.id),
+      materialId: r.material_id,
+      materialName: r.material_name_snapshot,
+      quantity: formattedQty,
+      unitPrice: r.unit_price,
+      lineTotal: r.line_total,
+      unitSnapshot,
+      vehicleCategorySnapshot: (r.vehicle_category_snapshot as VehicleCategory) || null,
+    };
+  });
 
   const payments: InvoicePaymentDto[] = paymentsRes.rows.map((p) => ({
     id: Number(p.id),
@@ -499,8 +527,49 @@ export async function findInvoiceDetailById(
     [invoiceId]
   );
 
+  const creditRes = await client.query<{
+    id: string | number;
+    credit_note_number: string;
+    invoice_id: string | number;
+    credit_amount: string;
+    excess_cash_resolution: InvoiceCreditNoteDto["excessCashResolution"];
+    reason: string;
+    authorized_by_owner_id: string;
+    authorized_by_owner_name: string;
+    created_at: Date;
+  }>(
+    `SELECT
+       cn.id,
+       cn.credit_note_number,
+       cn.invoice_id,
+       cn.credit_amount::text AS credit_amount,
+       cn.excess_cash_resolution,
+       cn.reason,
+       cn.authorized_by_owner_id,
+       u.full_name AS authorized_by_owner_name,
+       cn.created_at
+     FROM public.credit_notes cn
+     JOIN public.users u ON u.id = cn.authorized_by_owner_id
+     WHERE cn.invoice_id = $1
+     ORDER BY cn.created_at ASC, cn.id ASC`,
+    [invoiceId]
+  );
+
   return {
     ...mapSummaryRow(header),
+    refundDueToCustomer: header.refund_due_to_customer ?? "0.00",
+    replacedFromInvoiceId:
+      header.replaced_from_invoice_id !== undefined &&
+      header.replaced_from_invoice_id !== null
+        ? Number(header.replaced_from_invoice_id)
+        : null,
+    replacedFromInvoiceNumber: header.replaced_from_invoice_number ?? null,
+    replacedByInvoiceId:
+      header.replaced_by_invoice_id !== undefined &&
+      header.replaced_by_invoice_id !== null
+        ? Number(header.replaced_by_invoice_id)
+        : null,
+    replacedByInvoiceNumber: header.replaced_by_invoice_number ?? null,
     items,
     payments,
     adjustments: adjRes.rows.map((a) => ({
@@ -515,5 +584,269 @@ export async function findInvoiceDetailById(
       authorizedByOwnerName: a.authorized_by_owner_name,
       createdAt: a.created_at.toISOString(),
     })),
+    creditNotes: creditRes.rows.map((cn) => ({
+      id: Number(cn.id),
+      creditNoteNumber: cn.credit_note_number,
+      invoiceId: Number(cn.invoice_id),
+      creditAmount: cn.credit_amount,
+      excessCashResolution: cn.excess_cash_resolution,
+      reason: cn.reason,
+      authorizedByOwnerId: cn.authorized_by_owner_id,
+      authorizedByOwnerName: cn.authorized_by_owner_name,
+      createdAt: cn.created_at.toISOString(),
+    })),
+  };
+}
+
+export async function lockInvoiceForCancellation(
+  client: PoolClient,
+  invoiceId: number
+): Promise<{
+  id: number;
+  invoiceNumber: string;
+  customerId: number;
+  status: string;
+  grandTotal: string;
+  priorCredited: string;
+  grossPaid: string;
+  adjustedAmount: string;
+} | null> {
+  const preRes = await client.query<{
+    id: string | number;
+    invoice_number: string;
+    customer_id: string | number;
+    status: string;
+    grand_total: string;
+  }>(
+    `SELECT id, invoice_number, customer_id, status, grand_total::text AS grand_total
+     FROM public.invoices
+     WHERE id = $1`,
+    [invoiceId]
+  );
+
+  let inv = preRes.rows[0];
+  if (!inv) {
+    return null;
+  }
+
+  if (inv.status !== "ISSUED") {
+    return {
+      id: Number(inv.id),
+      invoiceNumber: inv.invoice_number,
+      customerId: Number(inv.customer_id),
+      status: inv.status,
+      grandTotal: inv.grand_total,
+      priorCredited: "0.00",
+      grossPaid: "0.00",
+      adjustedAmount: "0.00",
+    };
+  }
+
+  const invRes = await client.query<{
+    id: string | number;
+    invoice_number: string;
+    customer_id: string | number;
+    status: string;
+    grand_total: string;
+  }>(
+    `SELECT id, invoice_number, customer_id, status, grand_total::text AS grand_total
+     FROM public.invoices
+     WHERE id = $1
+     FOR UPDATE`,
+    [invoiceId]
+  );
+
+  if (invRes.rows[0]) {
+    inv = invRes.rows[0];
+  } else {
+    // Concurrent cancellation may transition status -> CANCELLED, filtering it from UPDATE RLS
+    const recheckRes = await client.query<typeof inv>(
+      `SELECT id, invoice_number, customer_id, status, grand_total::text AS grand_total
+       FROM public.invoices
+       WHERE id = $1`,
+      [invoiceId]
+    );
+    if (!recheckRes.rows[0]) {
+      return null;
+    }
+    inv = recheckRes.rows[0];
+  }
+
+  await client.query(`SELECT pg_advisory_xact_lock(20260901, $1::int)`, [invoiceId]);
+
+  const credRes = await client.query<{ total: string }>(
+    `SELECT COALESCE(SUM(credit_amount), 0.00)::NUMERIC(12, 2)::text AS total
+     FROM public.credit_notes
+     WHERE invoice_id = $1`,
+    [invoiceId]
+  );
+  const paidRes = await client.query<{ total: string }>(
+    `SELECT COALESCE(SUM(amount), 0.00)::NUMERIC(12, 2)::text AS total
+     FROM public.payments
+     WHERE invoice_id = $1`,
+    [invoiceId]
+  );
+  const adjRes = await client.query<{ total: string }>(
+    `SELECT COALESCE(SUM(pa.adjustment_amount), 0.00)::NUMERIC(12, 2)::text AS total
+     FROM public.payment_adjustments pa
+     JOIN public.payments py ON py.id = pa.payment_id
+     WHERE py.invoice_id = $1`,
+    [invoiceId]
+  );
+
+  return {
+    id: Number(inv.id),
+    invoiceNumber: inv.invoice_number,
+    customerId: Number(inv.customer_id),
+    status: inv.status,
+    grandTotal: inv.grand_total,
+    priorCredited: credRes.rows[0].total,
+    grossPaid: paidRes.rows[0].total,
+    adjustedAmount: adjRes.rows[0].total,
+  };
+}
+
+export async function findCreditNoteByIdempotencyKey(
+  client: DbClient,
+  idempotencyKey: string
+): Promise<{
+  id: number;
+  credit_note_number: string;
+  invoice_id: number;
+  authorized_by_owner_id: string;
+  credit_amount: string;
+  excess_cash_resolution: "NONE" | "REFUNDED_IN_TX" | "ENTRY_REVERSED_IN_TX" | "PENDING_CUSTOMER_REFUND";
+  reason: string;
+  created_at: Date;
+} | null> {
+  const res = await client.query<{
+    id: string | number;
+    credit_note_number: string;
+    invoice_id: string | number;
+    authorized_by_owner_id: string;
+    credit_amount: string;
+    excess_cash_resolution: "NONE" | "REFUNDED_IN_TX" | "ENTRY_REVERSED_IN_TX" | "PENDING_CUSTOMER_REFUND";
+    reason: string;
+    created_at: Date;
+  }>(
+    `SELECT
+       id,
+       credit_note_number,
+       invoice_id,
+       authorized_by_owner_id,
+       credit_amount::text AS credit_amount,
+       excess_cash_resolution,
+       reason,
+       created_at
+     FROM public.credit_notes
+     WHERE idempotency_key = $1
+     LIMIT 1`,
+    [idempotencyKey]
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    credit_note_number: row.credit_note_number,
+    invoice_id: Number(row.invoice_id),
+    authorized_by_owner_id: row.authorized_by_owner_id,
+    credit_amount: row.credit_amount,
+    excess_cash_resolution: row.excess_cash_resolution,
+    reason: row.reason,
+    created_at: row.created_at,
+  };
+}
+
+export async function insertCreditNote(
+  client: PoolClient,
+  params: {
+    invoiceId: number;
+    authorizedByOwnerId: string;
+    creditAmount: string;
+    excessCashResolution: "NONE" | "PENDING_CUSTOMER_REFUND";
+    idempotencyKey: string;
+    reason: string;
+  }
+): Promise<{ id: number; creditNoteNumber: string; createdAt: Date }> {
+  const res = await client.query<{
+    id: string | number;
+    credit_note_number: string;
+    created_at: Date;
+  }>(
+    `INSERT INTO public.credit_notes (
+       invoice_id,
+       authorized_by_owner_id,
+       credit_amount,
+       excess_cash_resolution,
+       idempotency_key,
+       reason
+     ) VALUES ($1, $2, $3::numeric(12, 2), $4, $5, $6)
+     RETURNING id, credit_note_number, created_at`,
+    [
+      params.invoiceId,
+      params.authorizedByOwnerId,
+      params.creditAmount,
+      params.excessCashResolution,
+      params.idempotencyKey,
+      params.reason,
+    ]
+  );
+  return {
+    id: Number(res.rows[0].id),
+    creditNoteNumber: res.rows[0].credit_note_number,
+    createdAt: res.rows[0].created_at,
+  };
+}
+
+export async function markInvoiceCancelled(
+  client: PoolClient,
+  invoiceId: number
+): Promise<void> {
+  await client.query(
+    `UPDATE public.invoices
+     SET status = 'CANCELLED'
+     WHERE id = $1 AND status = 'ISSUED'`,
+    [invoiceId]
+  );
+}
+
+export async function lockInvoiceReplacementTarget(
+  client: PoolClient,
+  invoiceId: number
+): Promise<{
+  id: number;
+  invoiceNumber: string;
+  status: string;
+  replacedByInvoiceId: number | null;
+} | null> {
+  await client.query(`SELECT pg_advisory_xact_lock(20260902, $1::int)`, [invoiceId]);
+  const res = await client.query<{
+    id: string | number;
+    invoice_number: string;
+    status: string;
+    replaced_by_invoice_id: string | number | null;
+  }>(
+    `SELECT
+       i.id,
+       i.invoice_number,
+       i.status,
+       (
+         SELECT r.id
+         FROM public.invoices r
+         WHERE r.replaced_from_invoice_id = i.id
+         LIMIT 1
+       ) AS replaced_by_invoice_id
+     FROM public.invoices i
+     WHERE i.id = $1`,
+    [invoiceId]
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    invoiceNumber: row.invoice_number,
+    status: row.status,
+    replacedByInvoiceId:
+      row.replaced_by_invoice_id !== null ? Number(row.replaced_by_invoice_id) : null,
   };
 }

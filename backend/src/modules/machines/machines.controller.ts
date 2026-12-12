@@ -51,6 +51,13 @@ const reviewSchema = z.object({
   expectedVersion: z.number().int().positive(),
 });
 
+const correctMachineLogSchema = z.object({
+  correctionType: z.enum(["VOID", "REPLACEMENT"]),
+  reason: z.string().trim().min(10).max(500),
+  idempotencyKey: z.string().trim().min(16).max(64),
+  replacement: logPayloadSchema.optional(),
+});
+
 function parseIdParam(raw: string | string[] | undefined, label: string): number {
   const s = Array.isArray(raw) ? raw[0] : raw;
   const num = Number(s);
@@ -63,7 +70,18 @@ export class MachinesController {
 
   listMachines = async (req: Request, res: Response): Promise<void> => {
     const includeInactive = req.query.includeInactive === "true";
-    const machines = await this.machinesService.getMachines(includeInactive);
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : undefined;
+    const isActive =
+      req.query.isActive === "true"
+        ? true
+        : req.query.isActive === "false"
+        ? false
+        : undefined;
+    const machines = await this.machinesService.getMachines({
+      includeInactive,
+      search,
+      isActive,
+    });
     res.status(200).json({ success: true, data: { machines } });
   };
 
@@ -177,6 +195,21 @@ export class MachinesController {
       ipAddress,
     });
     res.status(200).json({ success: true, data: { machineLog: log } });
+  };
+
+  correctLog = async (req: Request, res: Response): Promise<void> => {
+    if (!req.auth) throw new UnauthorizedError();
+    const id = parseIdParam(req.params.id, "machine log id");
+    const parsed = correctMachineLogSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid correction payload.");
+    }
+    const ipAddress = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 45);
+    const result = await this.machinesService.correctApprovedLog(id, parsed.data, {
+      ownerUserId: req.auth.user.id,
+      ipAddress,
+    });
+    res.status(201).json({ success: true, data: result });
   };
 }
 

@@ -16,13 +16,15 @@ export type AppScreen =
   | "cashier-dashboard"
   | "new-invoice"
   | "invoices"
+  | "outstanding-collections"
   | "invoice-detail"
   | "customers"
   | "material-prices"
   | "daily-operations"
   | "approvals"
   | "workers-machines"
-  | "payroll";
+  | "payroll"
+  | "cashier-admin";
 
 export function isValidUserRole(value: unknown): value is UserRole {
   return value === "OWNER" || value === "CASHIER";

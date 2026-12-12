@@ -363,14 +363,16 @@ describe("Add New Material Feature — Frontend UI & Billing Integration Tests",
       root!.render(
         <AuthProvider>
           <LanguageProvider>
-            <NewInvoicePage onCancel={() => {}} />
+            <NewInvoicePage onCancel={() => { }} />
           </LanguageProvider>
         </AuthProvider>
       );
     });
     await flush();
 
-    const materialSelect = container.querySelector<HTMLSelectElement>("select")!;
+    const materialSelect = container.querySelector<HTMLSelectElement>(
+      "select[aria-label='Material item 1']"
+    )!;
     assert.ok(materialSelect, "Material selector must render on New Invoice page");
 
     const options = Array.from(materialSelect.options).map((o) => o.textContent ?? "");
@@ -386,13 +388,11 @@ describe("Add New Material Feature — Frontend UI & Billing Integration Tests",
     // Default TRACTOR price Rs. 215.50
     assert.match(container.textContent ?? "", /215\.50/);
 
-    // Switch to TIPPER -> price switches to Rs. 205.00
-    const tipperRadio = Array.from(
-      container.querySelectorAll<HTMLButtonElement>("button[role='radio']")
-    ).find((b) => b.textContent?.includes("Tipper"))!;
-    await act(async () => {
-      tipperRadio.click();
-    });
+    // Switch row 1 vehicle to TIPPER -> price switches to Rs. 205.00
+    const vehicleSelect = container.querySelector<HTMLSelectElement>(
+      "select[aria-label='Vehicle category for item 1']"
+    )!;
+    await setInputValue(vehicleSelect, "TIPPER");
     await flush();
     assert.match(container.textContent ?? "", /205\.00/);
   });

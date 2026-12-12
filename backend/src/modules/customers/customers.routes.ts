@@ -32,6 +32,14 @@ export function createCustomersRouter(
     controller.directory
   );
 
+  // Customer account statement (chronological ledger + running balance)
+  router.get(
+    "/:id/statement",
+    requireAuth,
+    requireRole("OWNER", "CASHIER"),
+    controller.statement
+  );
+
   // Customer details with linked invoice history
   router.get(
     "/:id",

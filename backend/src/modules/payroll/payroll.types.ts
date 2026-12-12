@@ -104,6 +104,10 @@ export interface WorkerAdvanceDto {
   workerName: string;
   advanceDate: string;
   amount: string;
+  effectiveAmount?: string;
+  isVoided?: boolean;
+  adjustmentsCount?: number;
+  isSettledInApprovedPayroll?: boolean;
   reason: string;
   authorizedByUserId?: string;
   authorizedByUsername?: string;
@@ -146,6 +150,14 @@ export interface OperationalExpenseDto {
   category: string;
   description: string;
   amount: string;
+  totalAdjustedAmount?: string;
+  effectiveAmount?: string;
+  isReversed?: boolean;
+  adjustmentsCount?: number;
+  replacedByExpenseId?: number | null;
+  replacedByExpenseNumber?: string | null;
+  replacedFromExpenseId?: number | null;
+  replacedFromExpenseNumber?: string | null;
   recordedByUserId?: string;
   recordedByUsername?: string;
   recordedByName?: string;
@@ -153,9 +165,41 @@ export interface OperationalExpenseDto {
   createdAt: string;
 }
 
+export const STAGE08_OPERATIONAL_EXPENSE_CATEGORIES = [
+  "FUEL",
+  "DRIVER_TIPS",
+  "ELECTRICITY",
+  "WATER",
+  "TEA",
+  "LUNCH",
+  "OTHER",
+] as const;
+
+export const LEGACY_OPERATIONAL_EXPENSE_CATEGORIES = [
+  "SPARES",
+  "EXPLOSIVES",
+  "MAINTENANCE",
+  "TEA_MEALS",
+  "OFFICE",
+  "MISC",
+] as const;
+
+export const ALLOWED_OPERATIONAL_EXPENSE_CATEGORIES: ReadonlySet<string> = new Set([
+  ...STAGE08_OPERATIONAL_EXPENSE_CATEGORIES,
+  ...LEGACY_OPERATIONAL_EXPENSE_CATEGORIES,
+]);
+
+export const PAYROLL_MANAGED_EXPENSE_CATEGORIES: ReadonlySet<string> = new Set([
+  "SALARY_PAYMENTS",
+  "SALARY_PAYMENT",
+  "SALARY_ADVANCES",
+  "SALARY_ADVANCE",
+]);
+
 export interface OperationalExpenseFilters {
   category?: string;
   userId?: string;
+  search?: string;
   dateFrom?: string;
   dateTo?: string;
   limit?: number;
@@ -233,4 +277,63 @@ export interface UpdateApprovedSalaryInput {
   newGrossSalary: string | number;
   reason: string;
   notes?: string | null;
+}
+
+export type ExpenseAdjustmentType = "ENTRY_REVERSAL" | "CASH_RECOVERY";
+
+export interface OperationalExpenseAdjustmentDto {
+  id: number;
+  adjustmentNumber: string;
+  originalExpenseId: number;
+  adjustmentType: ExpenseAdjustmentType;
+  adjustmentAmount: string;
+  replacementExpenseId: number | null;
+  replacementExpenseNumber: string | null;
+  authorizedByOwnerId: string;
+  authorizedByUsername?: string;
+  authorizedByName?: string;
+  authorizedByRole?: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface CorrectOperationalExpenseInput {
+  adjustmentType: ExpenseAdjustmentType;
+  adjustmentAmount: string | number;
+  reason: string;
+  idempotencyKey: string;
+  replacement?: {
+    expenseDate: string;
+    category: string;
+    description: string;
+    amount: string | number;
+  };
+}
+
+export type AdvanceAdjustmentType = "VOID" | "AMOUNT_CORRECTION";
+
+export interface WorkerAdvanceAdjustmentDto {
+  id: number;
+  adjustmentNumber: string;
+  workerAdvanceId: number;
+  workerId: number;
+  workerName: string;
+  adjustmentType: AdvanceAdjustmentType;
+  priorEffectiveAmount: string;
+  correctedAmount: string;
+  adjustmentDelta: string;
+  authorizedByOwnerId: string;
+  authorizedByUsername?: string;
+  authorizedByName?: string;
+  authorizedByRole?: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface AdjustWorkerAdvanceInput {
+  adjustmentType: AdvanceAdjustmentType;
+  correctedAmount?: string | number;
+  expectedPriorAmount?: string | number;
+  reason: string;
+  idempotencyKey: string;
 }

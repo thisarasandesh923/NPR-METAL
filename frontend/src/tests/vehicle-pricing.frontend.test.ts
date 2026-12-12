@@ -154,9 +154,15 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
     });
 
     const pageText = container.textContent ?? "";
-    assert.match(pageText, /Selling Price Category/);
-    assert.match(pageText, /Tractor/);
-    assert.match(pageText, /Tipper/);
+    assert.doesNotMatch(pageText, /Selling Price Category/);
+    assert.doesNotMatch(pageText, /Set All Vehicles/i);
+    assert.equal(container.querySelectorAll("button[role='radio']").length, 0);
+
+    const vehicleSelect = container.querySelector(
+      "select[aria-label='Vehicle category for item 1']"
+    ) as HTMLSelectElement;
+    assert.ok(vehicleSelect, "Expected per-item vehicle dropdown");
+    assert.equal(vehicleSelect.value, "TRACTOR");
 
     // Initial default is TRACTOR, so 3/4 Metal unit price should show Rs. 45.00
     const priceInput = container.querySelector(
@@ -165,14 +171,9 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
     assert.ok(priceInput, "Expected price input for 3/4 Metal");
     assert.equal(priceInput.value, "45.00");
 
-    // Switching to Tipper updates unit price to Rs. 48.00
-    const tipperRadio = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.getAttribute("role") === "radio" && b.textContent?.includes("Tipper")
-    )!;
-    await act(async () => {
-      tipperRadio.click();
-      await flush();
-    });
+    // Switching row 1 vehicle to TIPPER updates unit price to Rs. 48.00
+    await setInputValue(vehicleSelect, "TIPPER");
+    await flush();
 
     assert.equal(priceInput.value, "48.00");
 
@@ -239,18 +240,19 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
     assert.equal(tractorPriceInput.value, "35.00");
     assert.doesNotMatch(container.textContent ?? "", /is unconfigured for/);
 
-    // Switch to TIPPER
-    const tipperRadio = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.getAttribute("role") === "radio" && b.textContent?.includes("Tipper")
-    )!;
-    await act(async () => {
-      tipperRadio.click();
-      await flush();
-    });
+    // Switch row 1 vehicle to TIPPER
+    const vehicleSelect = container.querySelector(
+      "select[aria-label='Vehicle category for item 1']"
+    ) as HTMLSelectElement;
+    await setInputValue(vehicleSelect, "TIPPER");
+    await flush();
 
-    // Should display warning and "Unconfigured"
+    // Should display row-specific warning and "Unconfigured"
     assert.equal(tractorPriceInput.value, "Unconfigured");
-    assert.match(container.textContent ?? "", /Price for Dust is unconfigured for TIPPER/);
+    assert.match(
+      container.textContent ?? "",
+      /Price for Item #1 \(Dust — TIPPER\) is unconfigured/
+    );
 
     // Save button must be disabled
     const saveBtn = Array.from(container.querySelectorAll("button")).find((b) =>
@@ -259,16 +261,11 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
     assert.ok(saveBtn.disabled, "Submit button should be disabled when price is unconfigured");
 
     // Switch back to TRACTOR -> warning disappears and submit is re-enabled
-    const tractorRadio = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.getAttribute("role") === "radio" && b.textContent?.includes("Tractor")
-    )!;
-    await act(async () => {
-      tractorRadio.click();
-      await flush();
-    });
+    await setInputValue(vehicleSelect, "TRACTOR");
+    await flush();
 
     assert.equal(tractorPriceInput.value, "35.00");
-    assert.doesNotMatch(container.textContent ?? "", /is unconfigured for/);
+    assert.doesNotMatch(container.textContent ?? "", /is unconfigured/);
   });
 
   it("3. Never falls back to legacy currentUnitPrice (m³) when vehicle price is null", async () => {
@@ -335,7 +332,10 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
     assert.notEqual(priceInput.value, "15,000.00");
     assert.notEqual(priceInput.value, "15000.00");
     assert.equal(priceInput.value, "Unconfigured");
-    assert.match(container.textContent ?? "", /Price for Legacy Aggregate is unconfigured/);
+    assert.match(
+      container.textContent ?? "",
+      /Price for Item #1 \(Legacy Aggregate — TRACTOR\) is unconfigured/
+    );
   });
 
   it("4. Submits invoice with vehicleCategory, ft³ quantities, and preserves unchanged transport calculations", async () => {
@@ -355,11 +355,28 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
       if (url.startsWith("/api/materials")) {
         return jsonResponse(200, { success: true, data: { materials: catalogWithVehiclePrices } });
       }
-      if (url === "/api/invoices" && init?.method === "POST") {
+      if (url === "/api/invoice-intents" && init?.method === "POST") {
         capturedPayload = JSON.parse(String(init.body));
         return jsonResponse(201, {
           success: true,
           data: {
+            recovered: false,
+            intent: { id: "intent-vp1", status: "DRAFT", revision: 1, requestHash: "d".repeat(64) },
+          },
+        });
+      }
+      if (url === "/api/invoice-intents/intent-vp1" && init?.method === "PATCH") {
+        return jsonResponse(200, {
+          success: true,
+          data: { id: "intent-vp1", status: "READY", revision: 2, requestHash: "d".repeat(64) },
+        });
+      }
+      if (url === "/api/invoice-intents/intent-vp1/submit" && init?.method === "POST") {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            replayed: false,
+            intent: { id: "intent-vp1", status: "COMMITTED", revision: 2, requestHash: "d".repeat(64) },
             invoice: {
               id: 99,
               invoiceNumber: "NPR-INV-000099",
@@ -396,7 +413,6 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
               ],
               payments: [],
             },
-            replayed: false,
           },
         });
       }
@@ -441,14 +457,12 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
       "Kurunegala"
     );
 
-    // Select TIPPER rate
-    const tipperRadio = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.getAttribute("role") === "radio" && b.textContent?.includes("Tipper")
-    )!;
-    await act(async () => {
-      tipperRadio.click();
-      await flush();
-    });
+    // Select TIPPER rate on row 1
+    const vehicleSelect = container.querySelector(
+      "select[aria-label='Vehicle category for item 1']"
+    ) as HTMLSelectElement;
+    await setInputValue(vehicleSelect, "TIPPER");
+    await flush();
 
     // Enter 100 ft³
     const qtyInput = container.querySelector(
@@ -485,10 +499,11 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
       await flush();
     });
 
-    // Assert submitted payload contains vehicleCategory and ft³ quantities
+    // Assert submitted payload sends per-item vehicleCategory without global tier
     assert.ok(capturedPayload, "Expected POST /api/invoices payload");
-    assert.equal(capturedPayload.vehicleCategory, "TIPPER");
+    assert.equal(capturedPayload.vehicleCategory, undefined);
     assert.equal(capturedPayload.items[0].materialId, 1);
+    assert.equal(capturedPayload.items[0].vehicleCategory, "TIPPER");
     assert.equal(capturedPayload.items[0].quantity, "100.000");
     assert.equal(capturedPayload.hasTransport, true);
     assert.equal(capturedPayload.transportFee, "3000.00");
@@ -586,8 +601,8 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
 
     const pageText = container.textContent ?? "";
     assert.match(pageText, /Material Price Management/);
-    assert.match(pageText, /Tractor Price \(Rs\.\/ft³\)/);
-    assert.match(pageText, /Tipper Price \(Rs\.\/ft³\)/);
+    assert.match(pageText, /Tractor Price/);
+    assert.match(pageText, /Tipper Price/);
 
     // Dust should show "Not Set" for Tipper price
     assert.match(pageText, /Not Set/);
@@ -682,7 +697,7 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
             null,
             React.createElement(InvoiceDetailPage, {
               initialInvoice: newInvoice,
-              onBack: () => {},
+              onBack: () => { },
             })
           )
         )
@@ -752,7 +767,7 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
             null,
             React.createElement(InvoiceDetailPage, {
               initialInvoice: legacyInvoice,
-              onBack: () => {},
+              onBack: () => { },
             })
           )
         )
@@ -904,4 +919,296 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Frontend Tests"
     assert.ok(receipt.className.includes("text-[16px]"), "Body container must use text-[16px]");
     assert.ok(receipt.className.includes("font-normal"), "Body container must use font-normal (400)");
   });
+
+  it("8. Per-item vehicle category: supports independent row changes, duplicate materials across vehicles, and Mixed display across detail/A5/80mm/history/customer", async () => {
+    let capturedMixedPayload: any = null;
+    const mixedInvoiceResponse: InvoiceDetail = {
+      id: 105,
+      invoiceNumber: "NPR-INV-000105",
+      customerId: 12,
+      customerName: "Rohan Mixed Builders",
+      customerPhone: "0771112233",
+      customerLocation: "Matara",
+      vehicleCategory: "MIXED",
+      unitSnapshot: "MIXED",
+      hasTransport: false,
+      transportFee: "0.00",
+      subtotal: "7050.00",
+      grandTotal: "7050.00",
+      effectiveGrandTotal: "7050.00",
+      paidAmount: "0.00",
+      balanceDue: "7050.00",
+      paymentStatus: "UNPAID",
+      invoiceStatus: "ISSUED",
+      issuedByUserId: "c-1",
+      issuedByName: "Nimal",
+      issuedAt: "2026-12-05T10:30:00.000Z",
+      businessDate: "2026-12-05",
+      items: [
+        {
+          id: 1,
+          materialId: 1,
+          materialName: "3/4 Metal",
+          quantity: "10.000",
+          unitPrice: "45.00",
+          lineTotal: "450.00",
+          unitSnapshot: "ft³",
+          vehicleCategorySnapshot: "TRACTOR",
+        },
+        {
+          id: 2,
+          materialId: 1,
+          materialName: "3/4 Metal",
+          quantity: "100.000",
+          unitPrice: "48.00",
+          lineTotal: "4800.00",
+          unitSnapshot: "ft³",
+          vehicleCategorySnapshot: "TIPPER",
+        },
+        {
+          id: 3,
+          materialId: 3,
+          materialName: "6×9 (Aggregate)",
+          quantity: "1.00",
+          unitPrice: "1800.00",
+          lineTotal: "1800.00",
+          unitSnapshot: "LOAD",
+          vehicleCategorySnapshot: "TRACTOR",
+        },
+      ],
+      payments: [],
+    };
+
+    const expandedCatalog: MaterialCatalogItem[] = [
+      ...catalogWithVehiclePrices,
+      {
+        id: 3,
+        code: "6X9",
+        name: "6×9 (Aggregate)",
+        unit: "m³",
+        pricingUnit: "LOAD",
+        pricingType: "FIXED",
+        fixedPriceInitialized: true,
+        currentUnitPrice: "0.00",
+        tractorPricePerLoad: "1800.00",
+        tipperPricePerLoad: "3400.00",
+        isActive: true,
+        version: 1,
+        vehiclePrices: {
+          TRACTOR: {
+            vehicleCategory: "TRACTOR",
+            pricingUnit: "LOAD",
+            pricePerFt3: null,
+            pricePerLoad: "1800.00",
+            version: 1,
+            updatedAt: "2026-12-05T08:00:00.000Z",
+          },
+          TIPPER: {
+            vehicleCategory: "TIPPER",
+            pricingUnit: "LOAD",
+            pricePerFt3: null,
+            pricePerLoad: "3400.00",
+            version: 1,
+            updatedAt: "2026-12-05T08:00:00.000Z",
+          },
+        },
+      },
+    ];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/auth/me") {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            user: { id: "c-1", username: "cashier1", fullName: "Nimal", role: "CASHIER", isActive: true },
+          },
+        });
+      }
+      if (url.startsWith("/api/materials")) {
+        return jsonResponse(200, { success: true, data: { materials: expandedCatalog } });
+      }
+      if (url === "/api/invoice-intents" && init?.method === "POST") {
+        capturedMixedPayload = JSON.parse(String(init.body));
+        return jsonResponse(201, {
+          success: true,
+          data: {
+            recovered: false,
+            intent: { id: "intent-vp2", status: "DRAFT", revision: 1, requestHash: "e".repeat(64) },
+          },
+        });
+      }
+      if (url === "/api/invoice-intents/intent-vp2" && init?.method === "PATCH") {
+        return jsonResponse(200, {
+          success: true,
+          data: { id: "intent-vp2", status: "READY", revision: 2, requestHash: "e".repeat(64) },
+        });
+      }
+      if (url === "/api/invoice-intents/intent-vp2/submit" && init?.method === "POST") {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            replayed: false,
+            intent: { id: "intent-vp2", status: "COMMITTED", revision: 2, requestHash: "e".repeat(64) },
+            invoice: mixedInvoiceResponse,
+          },
+        });
+      }
+      if (url.startsWith("/api/invoices")) {
+        return jsonResponse(200, {
+          success: true,
+          data: { invoices: [mixedInvoiceResponse] },
+        });
+      }
+      if (url.startsWith("/api/customers/12")) {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            customer: {
+              id: 12,
+              name: "Rohan Mixed Builders",
+              phone: "0771112233",
+              location: "Matara",
+              notes: null,
+              createdAt: "2026-12-01T00:00:00Z",
+            },
+            summary: {
+              totalInvoiced: "7050.00",
+              totalPaid: "0.00",
+              outstandingBalance: "7050.00",
+              invoiceCount: 1,
+              openInvoicesCount: 1,
+            },
+            invoices: [
+              {
+                id: 105,
+                invoiceNumber: "NPR-INV-000105",
+                issuedAt: "2026-12-05T10:30:00.000Z",
+                businessDate: "2026-12-05",
+                vehicleCategory: "MIXED",
+                unitSnapshot: "MIXED",
+                hasTransport: false,
+                transportFee: "0.00",
+                subtotal: "7050.00",
+                grandTotal: "7050.00",
+                effectiveGrandTotal: "7050.00",
+                paidAmount: "0.00",
+                balanceDue: "7050.00",
+                paymentStatus: "UNPAID",
+                invoiceStatus: "ISSUED",
+              },
+            ],
+          },
+        });
+      }
+      if (url.startsWith("/api/customers")) {
+        return jsonResponse(200, { success: true, data: { customers: [] } });
+      }
+      return jsonResponse(404, { success: false });
+    }) as typeof globalThis.fetch;
+
+    const { NewInvoicePage } = await import("../features/invoices/components/NewInvoicePage.tsx");
+    const { InvoicePrintA5 } = await import("../features/invoices/components/InvoicePrintA5.tsx");
+    const { InvoiceHistoryPage } = await import("../features/invoices/components/InvoiceHistoryPage.tsx");
+    const { CustomerDetailModal } = await import("../features/customers/components/CustomerDetailModal.tsx");
+
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        React.createElement(
+          AuthProvider,
+          null,
+          React.createElement(
+            LanguageProvider,
+            null,
+            React.createElement(NewInvoicePage, { onCancel: () => { } })
+          )
+        )
+      );
+    });
+    await flush();
+
+    // Fill customer
+    await setInputValue(container.querySelector("input[name='customerName']") as HTMLInputElement, "Rohan Mixed Builders");
+    await setInputValue(container.querySelector("input[name='customerPhone']") as HTMLInputElement, "0771112233");
+    await setInputValue(container.querySelector("input[name='customerLocation']") as HTMLInputElement, "Matara");
+
+    // Row 1: 3/4 Metal Tractor 10.000 ft³
+    await setInputValue(container.querySelector("input[data-item-quantity='1']") as HTMLInputElement, "10.000");
+
+    // Add Row 2: 3/4 Metal again, change ONLY Row 2 to TIPPER 100.000 ft³
+    const addBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Add Another Material")
+    )!;
+    await act(async () => {
+      addBtn.click();
+    });
+    await setInputValue(container.querySelector("select[aria-label='Vehicle category for item 2']") as HTMLSelectElement, "TIPPER");
+    await setInputValue(container.querySelector("input[data-item-quantity='2']") as HTMLInputElement, "100.000");
+
+    // Add Row 3: 6X9 Tractor 1.00 Load
+    await act(async () => {
+      addBtn.click();
+    });
+    await setInputValue(container.querySelector("select[aria-label='Material item 3']") as HTMLSelectElement, "3");
+    await flush();
+
+    // Row 1 stays TRACTOR (45.00 / 450.00), Row 2 is TIPPER (48.00 / 4,800.00), Row 3 is TRACTOR Load (1,800.00 / 1,800.00)
+    const veh1 = container.querySelector("select[aria-label='Vehicle category for item 1']") as HTMLSelectElement;
+    const veh2 = container.querySelector("select[aria-label='Vehicle category for item 2']") as HTMLSelectElement;
+    const veh3 = container.querySelector("select[aria-label='Vehicle category for item 3']") as HTMLSelectElement;
+    assert.equal(veh1.value, "TRACTOR");
+    assert.equal(veh2.value, "TIPPER");
+    assert.equal(veh3.value, "TRACTOR");
+    assert.match(container.textContent ?? "", /7,050\.00/);
+
+    const saveBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Issue & Save Invoice")
+    )!;
+    await act(async () => {
+      saveBtn.click();
+      await flush();
+      await flush();
+    });
+
+    assert.equal(capturedMixedPayload.vehicleCategory, undefined);
+    assert.equal(capturedMixedPayload.items.length, 3);
+    assert.equal(capturedMixedPayload.items[0].vehicleCategory, "TRACTOR");
+    assert.equal(capturedMixedPayload.items[1].vehicleCategory, "TIPPER");
+    assert.equal(capturedMixedPayload.items[2].vehicleCategory, "TRACTOR");
+
+    // Renders MIXED invoice detail + A5 + Thermal80
+    await act(async () => {
+      root!.render(
+        React.createElement(
+          AuthProvider,
+          null,
+          React.createElement(
+            LanguageProvider,
+            null,
+            React.createElement("div", null,
+              React.createElement(InvoiceDetailPage, { initialInvoice: mixedInvoiceResponse, userRole: "CASHIER", onBack: () => { } }),
+              React.createElement(InvoicePrintA5, { invoice: mixedInvoiceResponse }),
+              React.createElement(InvoicePrintThermal80, { invoice: mixedInvoiceResponse }),
+              React.createElement(InvoiceHistoryPage, { onSelectInvoice: () => { }, onCreateInvoice: () => { } }),
+              React.createElement(CustomerDetailModal, { customerId: 12, isOwner: false, onClose: () => { }, onEdit: () => { }, onSelectInvoice: () => { } })
+            )
+          )
+        )
+      );
+    });
+    await flush();
+    await flush();
+
+    const combinedText = container.textContent ?? "";
+    assert.match(combinedText, /Mixed \(Tractor & Tipper\)/);
+    assert.doesNotMatch(combinedText, /🚚 Tipper Rate/);
+    assert.doesNotMatch(combinedText, /MIXED \(ft³ \+ Load\)/);
+    assert.match(combinedText, /3\/4 Metal — Tractor/);
+    assert.match(combinedText, /3\/4 Metal — Tipper/);
+    assert.match(combinedText, /6×9 \(Aggregate\) — Tractor/);
+  });
 });
+
+
+//postgresql://postgres.rpuyzarpseqmidfkdmaa:[YOUR-DATABASE-PASSWORD]@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full

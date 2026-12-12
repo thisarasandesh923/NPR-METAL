@@ -19,18 +19,24 @@ import { createCustomersRouter } from "./modules/customers/customers.routes.js";
 import { CustomersService } from "./modules/customers/customers.service.js";
 import { createInvoicesRouter } from "./modules/invoices/invoices.routes.js";
 import { InvoicesService } from "./modules/invoices/invoices.service.js";
+import { createInvoiceIntentsRouter } from "./modules/invoices/invoice-intents.routes.js";
+import { InvoiceIntentsService } from "./modules/invoices/invoice-intents.service.js";
 import { createMachinesRouters } from "./modules/machines/machines.routes.js";
 import { MachinesService } from "./modules/machines/machines.service.js";
 import { createMaterialsRouter } from "./modules/materials/materials.routes.js";
 import { MaterialsService } from "./modules/materials/materials.service.js";
 import { createPaymentsRouter } from "./modules/payments/payments.routes.js";
 import { PaymentsService } from "./modules/payments/payments.service.js";
+import { createPaymentIntentsRouters } from "./modules/payment-intents/payment-intents.routes.js";
+import { PaymentIntentsService } from "./modules/payment-intents/payment-intents.service.js";
 import { createPayrollRouters } from "./modules/payroll/payroll.routes.js";
 import { PayrollService } from "./modules/payroll/payroll.service.js";
 import { createProductionRouter } from "./modules/production/production.routes.js";
 import { ProductionService } from "./modules/production/production.service.js";
 import { createReportsRouter } from "./modules/reports/reports.routes.js";
 import { ReportsService } from "./modules/reports/reports.service.js";
+import { createUsersRouter } from "./modules/users/users.routes.js";
+import { UsersService } from "./modules/users/users.service.js";
 import { createWorkersRouters } from "./modules/workers/workers.routes.js";
 import { WorkersService } from "./modules/workers/workers.service.js";
 
@@ -91,9 +97,20 @@ export function createApp(deps: AppDependencies): Express {
     createInvoicesRouter(new InvoicesService(deps.pool), requireAuth)
   );
   app.use(
+    "/api/invoice-intents",
+    createInvoiceIntentsRouter(new InvoiceIntentsService(deps.pool), requireAuth)
+  );
+  app.use(
     "/api/payments",
     createPaymentsRouter(new PaymentsService(deps.pool), requireAuth)
   );
+  const { paymentIntentsRouter, collectionsRouter } =
+    createPaymentIntentsRouters(
+      new PaymentIntentsService(deps.pool),
+      requireAuth
+    );
+  app.use("/api/payment-intents", paymentIntentsRouter);
+  app.use("/api/collections", collectionsRouter);
   app.use(
     "/api/reports",
     createReportsRouter(new ReportsService(deps.pool), requireAuth)
@@ -125,6 +142,7 @@ export function createApp(deps: AppDependencies): Express {
   );
   app.use("/api/payroll", payrollRouter);
   app.use("/api/expenses", expensesRouter);
+  app.use("/api/users", createUsersRouter(new UsersService(deps.pool), requireAuth));
 
   if (deps.registerExtraRoutes) {
     if (

@@ -77,9 +77,11 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
         version: 1,
         tractorPricePerFt3: "250.00",
         tipperPricePerFt3: "240.00",
+        tractorPricePerLoad: null,
+        tipperPricePerLoad: null,
         vehiclePrices: {
-          TRACTOR: { vehicleCategory: "TRACTOR", pricePerFt3: "250.00", version: 1, updatedAt: "2026-12-03T00:00:00Z" },
-          TIPPER: { vehicleCategory: "TIPPER", pricePerFt3: "240.00", version: 1, updatedAt: "2026-12-03T00:00:00Z" },
+          TRACTOR: { vehicleCategory: "TRACTOR", pricingUnit: "FT3", pricePerFt3: "250.00", pricePerLoad: null, version: 1, updatedAt: "2026-12-03T00:00:00Z" },
+          TIPPER: { vehicleCategory: "TIPPER", pricingUnit: "FT3", pricePerFt3: "240.00", pricePerLoad: null, version: 1, updatedAt: "2026-12-03T00:00:00Z" },
         },
       },
       {
@@ -87,18 +89,21 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
         code: "6X9",
         name: "6×9 (Aggregate)",
         unit: "m³",
+        pricingUnit: "LOAD",
         currentUnitPrice: "10250.00",
-        isActive: true,
+        isActive: false,
         pricingType: "FIXED",
         fixedPriceInitialized: false,
         fixedPriceInitializedByUserId: null,
         fixedPriceInitializedAt: null,
         version: 1,
-        tractorPricePerFt3: "260.00",
-        tipperPricePerFt3: "250.00",
+        tractorPricePerFt3: null,
+        tipperPricePerFt3: null,
+        tractorPricePerLoad: null,
+        tipperPricePerLoad: null,
         vehiclePrices: {
-          TRACTOR: { vehicleCategory: "TRACTOR", pricePerFt3: "260.00", version: 1, updatedAt: "2026-12-03T00:00:00Z" },
-          TIPPER: { vehicleCategory: "TIPPER", pricePerFt3: "250.00", version: 1, updatedAt: "2026-12-03T00:00:00Z" },
+          TRACTOR: { vehicleCategory: "TRACTOR", pricingUnit: "LOAD", pricePerFt3: null, pricePerLoad: null, version: 1, updatedAt: "2026-12-03T00:00:00Z" },
+          TIPPER: { vehicleCategory: "TIPPER", pricingUnit: "LOAD", pricePerFt3: null, pricePerLoad: null, version: 1, updatedAt: "2026-12-03T00:00:00Z" },
         },
       },
       {
@@ -106,6 +111,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
         code: "METAL_GREY",
         name: "Metal Grey",
         unit: "m³",
+        pricingUnit: "LOAD",
         currentUnitPrice: "0.00",
         isActive: false,
         pricingType: "FIXED",
@@ -115,15 +121,17 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
         version: 1,
         tractorPricePerFt3: null,
         tipperPricePerFt3: null,
+        tractorPricePerLoad: null,
+        tipperPricePerLoad: null,
         vehiclePrices: {
-          TRACTOR: { vehicleCategory: "TRACTOR", pricePerFt3: null, version: 1, updatedAt: "2026-12-03T00:00:00Z" },
-          TIPPER: { vehicleCategory: "TIPPER", pricePerFt3: null, version: 1, updatedAt: "2026-12-03T00:00:00Z" },
+          TRACTOR: { vehicleCategory: "TRACTOR", pricingUnit: "LOAD", pricePerFt3: null, pricePerLoad: null, version: 1, updatedAt: "2026-12-03T00:00:00Z" },
+          TIPPER: { vehicleCategory: "TIPPER", pricingUnit: "LOAD", pricePerFt3: null, pricePerLoad: null, version: 1, updatedAt: "2026-12-03T00:00:00Z" },
         },
       },
     ];
   }
 
-  it("1. Shows Fixed vs Variable classifications, lets Owner initialize Metal Grey, and lets Owner/Cashier edit initialized fixed prices with mandatory reason", async () => {
+  it("1. Shows Fixed Price per Load vs Variable classifications, lets Owner initialize Metal Grey per load, and lets Owner/Cashier edit initialized fixed load prices with mandatory reason", async () => {
     let catalog = makeInitialCatalog();
     let capturedInitPayload: any = null;
     let capturedPutPayload: any = null;
@@ -147,11 +155,11 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
                 fixedPriceInitializedByUserId: "owner-1",
                 fixedPriceInitializedAt: "2026-12-03T06:00:00Z",
                 version: 2,
-                tractorPricePerFt3: capturedInitPayload.tractorPricePerFt3,
-                tipperPricePerFt3: capturedInitPayload.tipperPricePerFt3,
+                tractorPricePerLoad: capturedInitPayload.tractorPricePerLoad,
+                tipperPricePerLoad: capturedInitPayload.tipperPricePerLoad,
                 vehiclePrices: {
-                  TRACTOR: { vehicleCategory: "TRACTOR", pricePerFt3: capturedInitPayload.tractorPricePerFt3, version: 2, updatedAt: "2026-12-03T06:00:00Z" },
-                  TIPPER: { vehicleCategory: "TIPPER", pricePerFt3: capturedInitPayload.tipperPricePerFt3, version: 2, updatedAt: "2026-12-03T06:00:00Z" },
+                  TRACTOR: { vehicleCategory: "TRACTOR", pricingUnit: "LOAD", pricePerFt3: null, pricePerLoad: capturedInitPayload.tractorPricePerLoad, version: 2, updatedAt: "2026-12-03T06:00:00Z" },
+                  TIPPER: { vehicleCategory: "TIPPER", pricingUnit: "LOAD", pricePerFt3: null, pricePerLoad: capturedInitPayload.tipperPricePerLoad, version: 2, updatedAt: "2026-12-03T06:00:00Z" },
                 },
               }
             : m
@@ -162,7 +170,31 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
         });
       }
       if (u.includes("/api/materials/price-history")) {
-        return jsonResponse(200, { success: true, data: { history: [] } });
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            history: capturedInitPayload
+              ? [
+                  {
+                    id: 10,
+                    materialId: 12,
+                    materialCode: "METAL_GREY",
+                    materialName: "Metal Grey",
+                    vehicleCategory: "TRACTOR",
+                    pricingUnit: "LOAD",
+                    oldPrice: null,
+                    newPrice: capturedInitPayload.tractorPricePerLoad,
+                    changedByUserId: "owner-1",
+                    changedByUsername: "owner_nalaka",
+                    changedByName: "Owner",
+                    changedByRole: "OWNER",
+                    reason: capturedInitPayload.reason,
+                    createdAt: "2026-12-03T06:00:00Z",
+                  },
+                ]
+              : [],
+          },
+        });
       }
       if (u.includes("/api/materials/activity")) {
         return jsonResponse(200, {
@@ -182,8 +214,9 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
                     details: {
                       materialCode: "METAL_GREY",
                       materialName: "Metal Grey",
-                      newTractorPrice: capturedInitPayload.tractorPricePerFt3,
-                      newTipperPrice: capturedInitPayload.tipperPricePerFt3,
+                      pricingUnit: "LOAD",
+                      newTractorPrice: capturedInitPayload.tractorPricePerLoad,
+                      newTipperPrice: capturedInitPayload.tipperPricePerLoad,
                       reason: capturedInitPayload.reason,
                     },
                     ipAddress: "127.0.0.1",
@@ -214,8 +247,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
 
     const text = container.textContent ?? "";
     assert.match(text, /Variable Price/);
-    assert.match(text, /Fixed Price/);
-    assert.match(text, /Pending Owner Confirmation/);
+    assert.match(text, /Fixed Price per Load/);
     assert.match(text, /Awaiting Owner Configuration/);
 
     const initMetalGreyBtn = Array.from(container.querySelectorAll("button")).find(
@@ -228,10 +260,10 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
     });
 
     const dialog = container.querySelector("[role='dialog']")!;
-    assert.match(dialog.textContent ?? "", /Initialize Fixed Prices — Metal Grey/);
+    assert.match(dialog.textContent ?? "", /Initialize Fixed Load Prices — Metal Grey/);
 
-    await setInputValue(dialog.querySelector<HTMLInputElement>("#init-tractor-price")!, "315.00");
-    await setInputValue(dialog.querySelector<HTMLInputElement>("#init-tipper-price")!, "300.00");
+    await setInputValue(dialog.querySelector<HTMLInputElement>("#init-tractor-price")!, "18500.00");
+    await setInputValue(dialog.querySelector<HTMLInputElement>("#init-tipper-price")!, "36000.00");
     await setInputValue(dialog.querySelector<HTMLTextAreaElement>("#init-fixed-reason")!, "   ");
 
     const submitInitBtn = Array.from(dialog.querySelectorAll("button")).find((b) =>
@@ -245,7 +277,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
 
     await setInputValue(
       dialog.querySelector<HTMLTextAreaElement>("#init-fixed-reason")!,
-      "Owner approved initial standing Metal Grey rates"
+      "Owner approved initial standing Metal Grey per-load rates"
     );
     await act(async () => {
       submitInitBtn.click();
@@ -253,21 +285,21 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
     await flush(50);
 
     const initBody = capturedInitPayload as {
-      tractorPricePerFt3: string;
-      tipperPricePerFt3: string;
+      tractorPricePerLoad: string;
+      tipperPricePerLoad: string;
     } | null;
-    assert.equal(initBody?.tractorPricePerFt3, "315.00");
-    assert.equal(initBody?.tipperPricePerFt3, "300.00");
+    assert.equal(initBody?.tractorPricePerLoad, "18500.00");
+    assert.equal(initBody?.tipperPricePerLoad, "36000.00");
     assert.match(container.textContent ?? "", /Fixed Price Initialized/);
-    assert.match(container.textContent ?? "", /Initialized/);
+    assert.match(container.textContent ?? "", /\/Load/);
 
     await act(async () => {
       root?.unmount();
       root = null;
     });
 
-    // Cashier session: can edit initialized Metal Grey with notice + mandatory reason,
-    // cannot edit unconfirmed 6x9, and cannot access audit history
+    // Cashier session: can edit initialized Metal Grey with Rs./Load label + mandatory reason,
+    // cannot edit unconfigured 6x9, and cannot access audit history
     let cashierCalledAudit = false;
     globalThis.fetch = async (url, init) => {
       const u = url.toString();
@@ -284,7 +316,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
       if (u.includes("/api/materials/12/price") && init?.method === "PUT") {
         capturedPutPayload = JSON.parse(String(init.body));
         catalog = catalog.map((m) =>
-          m.id === 12 ? { ...m, tractorPricePerFt3: capturedPutPayload.newPrice } : m
+          m.id === 12 ? { ...m, tractorPricePerLoad: capturedPutPayload.newLoadPrice ?? capturedPutPayload.newPrice } : m
         );
         return jsonResponse(200, {
           success: true,
@@ -313,7 +345,6 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
     assert.doesNotMatch(container.textContent ?? "", /Price Change Audit History/);
     assert.doesNotMatch(container.textContent ?? "", /Material Activity & Audit Log/);
 
-    // Cashier must NOT see edit/confirm button for unconfirmed 6x9
     assert.equal(
       container.querySelector("button[aria-label='Confirm Fixed Prices for 6×9 (Aggregate)']"),
       null
@@ -322,9 +353,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
       container.querySelector("button[aria-label='Update Tractor Price for 6×9 (Aggregate)']"),
       null
     );
-    assert.match(container.textContent ?? "", /Pending Owner Confirmation/);
 
-    // Cashier CAN edit initialized Metal Grey Tractor price
     const editMgTractor = container.querySelector<HTMLButtonElement>(
       "button[aria-label='Update Tractor Price for Metal Grey']"
     )!;
@@ -335,12 +364,9 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
     });
 
     const editDialog = container.querySelector("[role='dialog']")!;
-    assert.match(
-      editDialog.textContent ?? "",
-      /This change will update the current selling price for future invoices and will be recorded in the audit history\./
-    );
+    assert.match(editDialog.textContent ?? "", /New Full Load Price \(LKR per Load\)/i);
 
-    await setInputValue(editDialog.querySelector<HTMLInputElement>("#price-input")!, "325.00");
+    await setInputValue(editDialog.querySelector<HTMLInputElement>("#price-input")!, "19500.00");
     await setInputValue(
       editDialog.querySelector<HTMLTextAreaElement>("#price-reason")!,
       "Transport diesel rate increase"
@@ -354,15 +380,32 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
     });
     await flush(50);
 
-    assert.equal(capturedPutPayload?.newPrice, "325.00");
+    assert.equal(capturedPutPayload?.pricingUnit, "LOAD");
+    assert.equal(capturedPutPayload?.newLoadPrice, "19500.00");
     assert.equal(capturedPutPayload?.vehicleCategory, "TRACTOR");
     assert.equal(capturedPutPayload?.reason, "Transport diesel rate increase");
   });
 
-  it("2. Keeps variable materials and billing untouched while showing Fixed Price indicator for active fixed materials in New Invoice", async () => {
-    const activeOnly = makeInitialCatalog().filter((m) => m.isActive);
+  it("2. Supports variable ft³ billing and mixed variable + fixed per-load billing with Load/ලෝඩ් labels and exact decimal math", async () => {
+    const activeCatalog = makeInitialCatalog().map((m) =>
+      m.code === "6X9"
+        ? {
+            ...m,
+            isActive: true,
+            fixedPriceInitialized: true,
+            tractorPricePerLoad: "18500.00",
+            tipperPricePerLoad: "36000.00",
+            vehiclePrices: {
+              TRACTOR: { vehicleCategory: "TRACTOR" as const, pricingUnit: "LOAD" as const, pricePerFt3: null, pricePerLoad: "18500.00", version: 2, updatedAt: "2026-12-03T06:00:00Z" },
+              TIPPER: { vehicleCategory: "TIPPER" as const, pricingUnit: "LOAD" as const, pricePerFt3: null, pricePerLoad: "36000.00", version: 2, updatedAt: "2026-12-03T06:00:00Z" },
+            },
+          }
+        : m
+    );
+    const activeOnly = activeCatalog.filter((m) => m.isActive);
+    let capturedInvoicePayload: any = null;
 
-    globalThis.fetch = async (url) => {
+    globalThis.fetch = async (url, init) => {
       const u = url.toString();
       if (u.includes("/api/auth/me")) {
         return jsonResponse(200, {
@@ -375,6 +418,59 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
       }
       if (u.includes("/api/customers")) {
         return jsonResponse(200, { success: true, data: { customers: [] } });
+      }
+      if (u.endsWith("/api/invoice-intents") && init?.method === "POST") {
+        capturedInvoicePayload = JSON.parse(String(init.body));
+        return jsonResponse(201, {
+          success: true,
+          data: {
+            recovered: false,
+            intent: { id: "intent-99", status: "DRAFT", revision: 1, requestHash: "b".repeat(64) },
+          },
+        });
+      }
+      if (u.endsWith("/api/invoice-intents/intent-99") && init?.method === "PATCH") {
+        return jsonResponse(200, {
+          success: true,
+          data: { id: "intent-99", status: "READY", revision: 2, requestHash: "b".repeat(64) },
+        });
+      }
+      if (u.endsWith("/api/invoice-intents/intent-99/submit") && init?.method === "POST") {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            replayed: false,
+            intent: { id: "intent-99", status: "COMMITTED", revision: 2, requestHash: "b".repeat(64) },
+            invoice: {
+              id: 99,
+              invoiceNumber: "INV-2026-0099",
+              customerId: 1,
+              customerName: "Site Buyer",
+              customerPhone: "0771234567",
+              customerLocation: "Kadawatha",
+              hasTransport: false,
+              transportFee: "0.00",
+              subtotal: "6125.00",
+              originalGrandTotal: "6125.00",
+              effectiveGrandTotal: "6125.00",
+              paidAmount: "0.00",
+              balanceDue: "6125.00",
+              paymentStatus: "UNPAID",
+              invoiceStatus: "ISSUED",
+              issuedByUserId: "cashier-1",
+              issuedByName: "Cashier",
+              issuedAt: "2026-12-05T10:00:00Z",
+              businessDate: "2026-12-05",
+              vehicleCategory: "MIXED",
+              unitSnapshot: "MIXED",
+              items: [
+                { id: 1, materialId: 1, materialName: "3/4 Metal", quantity: "6.000", unitPrice: "250.00", lineTotal: "1500.00", unitSnapshot: "ft³", vehicleCategorySnapshot: "TRACTOR" },
+                { id: 2, materialId: 3, materialName: "6×9 (Aggregate)", quantity: "0.25", unitPrice: "36000.00", lineTotal: "9000.00", unitSnapshot: "LOAD", vehicleCategorySnapshot: "TIPPER" },
+              ],
+              payments: [],
+            },
+          },
+        });
       }
       return jsonResponse(404, { success: false });
     };
@@ -396,47 +492,112 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
     assert.ok(opts.some((t) => t.includes("6×9")));
     assert.equal(opts.some((t) => t.includes("Metal Grey")), false, "Unconfigured Metal Grey must not appear in billing");
 
-    await setInputValue(select, "3");
+    // Fill customer
+    await setInputValue(container.querySelector<HTMLInputElement>('input[name="customerName"]')!, "Site Buyer");
+    await setInputValue(container.querySelector<HTMLInputElement>('input[name="customerPhone"]')!, "0771234567");
+    await setInputValue(container.querySelector<HTMLInputElement>('input[name="customerLocation"]')!, "Kadawatha");
+
+    // Set row 1 (3/4 Metal variable) quantity 6.000
+    await setInputValue(container.querySelector<HTMLInputElement>("input[data-item-quantity='1']")!, "6.000");
+
+    // Add row 2 and select 6X9 fixed per-load with TIPPER vehicle
+    const addBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Add Another Material")
+    )!;
+    await act(async () => {
+      addBtn.click();
+    });
+    const matSelect2 = container.querySelector<HTMLSelectElement>(
+      "select[aria-label='Material item 2']"
+    )!;
+    await setInputValue(matSelect2, "3");
     await flush();
-    assert.match(container.textContent ?? "", /Fixed Price/);
-    assert.match(container.textContent ?? "", /260\.00/);
+
+    assert.match(container.textContent ?? "", /Fixed Price per Load/);
+    assert.match(container.textContent ?? "", /18,500\.00/);
+    assert.match(container.textContent ?? "", /\/ Load/);
+
+    // Switch ONLY row 2 to TIPPER -> row 2 becomes Rs. 36,000.00 while row 1 stays TRACTOR (Rs. 250.00)
+    const vehSelect2 = container.querySelector<HTMLSelectElement>(
+      "select[aria-label='Vehicle category for item 2']"
+    )!;
+    await setInputValue(vehSelect2, "TIPPER");
+    await flush();
+    assert.match(container.textContent ?? "", /36,000\.00/);
+
+    // Invalid >2 decimals on fixed load blocks submit
+    const qty2Input = container.querySelector<HTMLInputElement>("input[data-item-quantity='2']")!;
+    await setInputValue(qty2Input, "0.125");
+    const submitBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Issue & Save Invoice")
+    )!;
+    await act(async () => {
+      submitBtn.click();
+    });
+    assert.equal(capturedInvoicePayload, null);
+    assert.match(container.textContent ?? "", /max 2 decimal places/i);
+
+    // Valid fractional load 0.25 -> Rs. 9,000.00; mixed subtotal Rs. 10,500.00 (1,500.00 + 9,000.00)
+    await setInputValue(qty2Input, "0.25");
+    await flush();
+    assert.match(container.textContent ?? "", /9,000\.00/);
+    assert.match(container.textContent ?? "", /10,500\.00/);
+
+    await act(async () => {
+      submitBtn.click();
+    });
+    await flush(50);
+
+    const invReq = capturedInvoicePayload as {
+      vehicleCategory?: string;
+      items: Array<{ pricingUnit: string; quantity: string; vehicleCategory: string }>;
+    } | null;
+    assert.equal(invReq?.vehicleCategory, undefined);
+    assert.equal(invReq?.items[0].pricingUnit, "FT3");
+    assert.equal(invReq?.items[0].vehicleCategory, "TRACTOR");
+    assert.equal(invReq?.items[1].pricingUnit, "LOAD");
+    assert.equal(invReq?.items[1].vehicleCategory, "TIPPER");
+    assert.equal(invReq?.items[1].quantity, "0.25");
   });
 
-  it("3. Keeps previously inactive 6×9 unchecked for activation by default during Owner confirmation", async () => {
-    const inactiveCatalog = makeInitialCatalog().map((m) =>
-      m.code === "6X9" ? { ...m, isActive: false } : m
-    );
-    let capturedConfirmBody: any = null;
+  it("3. Renders mixed ft³ and Load units cleanly on InvoiceDetailPage, A5 print, and Thermal 80mm receipt", async () => {
+    const { InvoiceDetailPage } = await import("../features/invoices/components/InvoiceDetailPage.tsx");
+    const sampleInvoice = {
+      id: 99,
+      invoiceNumber: "INV-2026-0099",
+      customerId: 1,
+      customerName: "Site Buyer",
+      customerPhone: "0771234567",
+      customerLocation: "Kadawatha",
+      hasTransport: false,
+      transportFee: "0.00",
+      subtotal: "6125.00",
+      grandTotal: "6125.00",
+      originalGrandTotal: "6125.00",
+      effectiveGrandTotal: "6125.00",
+      paidAmount: "0.00",
+      balanceDue: "6125.00",
+      paymentStatus: "UNPAID" as const,
+      invoiceStatus: "ISSUED" as const,
+      issuedByUserId: "cashier-1",
+      issuedByName: "Cashier",
+      issuedAt: "2026-12-05T10:00:00Z",
+      businessDate: "2026-12-05",
+      vehicleCategory: "TRACTOR" as const,
+      unitSnapshot: "MIXED",
+      items: [
+        { id: 1, materialId: 1, materialName: "3/4 Metal", quantity: "6.000", unitPrice: "250.00", lineTotal: "1500.00", unitSnapshot: "ft³" },
+        { id: 2, materialId: 3, materialName: "6×9 (Aggregate)", quantity: "0.25", unitPrice: "18500.00", lineTotal: "4625.00", unitSnapshot: "LOAD" },
+      ],
+      payments: [],
+    };
 
-    globalThis.fetch = async (url, init) => {
-      const u = url.toString();
-      if (u.includes("/api/auth/me")) {
+    globalThis.fetch = async (url) => {
+      if (url.toString().includes("/api/auth/me")) {
         return jsonResponse(200, {
           success: true,
-          data: { user: { id: "owner-1", username: "owner", fullName: "Owner", role: "OWNER", isActive: true } },
+          data: { user: { id: "cashier-1", username: "cashier", fullName: "Cashier", role: "CASHIER", isActive: true } },
         });
-      }
-      if (u.includes("/api/materials/3/initialize-fixed-price") && init?.method === "POST") {
-        capturedConfirmBody = JSON.parse(String(init.body));
-        return jsonResponse(200, {
-          success: true,
-          data: {
-            material: {
-              ...inactiveCatalog[1],
-              fixedPriceInitialized: true,
-              isActive: Boolean(capturedConfirmBody.activate),
-            },
-          },
-        });
-      }
-      if (u.includes("/api/materials/price-history")) {
-        return jsonResponse(200, { success: true, data: { history: [] } });
-      }
-      if (u.includes("/api/materials/activity")) {
-        return jsonResponse(200, { success: true, data: { activity: [] } });
-      }
-      if (u.includes("/api/materials")) {
-        return jsonResponse(200, { success: true, data: { materials: inactiveCatalog } });
       }
       return jsonResponse(404, { success: false });
     };
@@ -446,33 +607,17 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Frontend UI & RBAC Test
       root!.render(
         <AuthProvider>
           <LanguageProvider>
-            <MaterialPricesPage />
+            <InvoiceDetailPage initialInvoice={sampleInvoice} userRole="CASHIER" onBack={() => {}} />
           </LanguageProvider>
         </AuthProvider>
       );
     });
     await flush();
 
-    const confirmBtn = container.querySelector<HTMLButtonElement>(
-      "button[aria-label='Confirm Fixed Prices for 6×9 (Aggregate)']"
-    )!;
-    await act(async () => {
-      confirmBtn.click();
-    });
-
-    const dialog = container.querySelector("[role='dialog']")!;
-    const checkbox = dialog.querySelector<HTMLInputElement>("#init-activate-checkbox")!;
-    assert.ok(checkbox, "Activation checkbox should be rendered when confirming an inactive material");
-    assert.equal(checkbox.checked, false, "Activation checkbox must default to UNCHECKED for previously inactive 6x9");
-
-    const submitBtn = Array.from(dialog.querySelectorAll("button")).find((b) =>
-      b.textContent?.includes("Confirm Fixed Prices")
-    )!;
-    await act(async () => {
-      submitBtn.click();
-    });
-    await flush(50);
-
-    assert.equal(capturedConfirmBody?.activate, false);
+    const text = container.textContent ?? "";
+    assert.match(text, /6\.000 ft³/);
+    assert.match(text, /0\.25 Load/);
+    assert.match(text, /18,500\.00\/Load/);
+    assert.doesNotMatch(text, /Rs\.\/MIXED/);
   });
 });

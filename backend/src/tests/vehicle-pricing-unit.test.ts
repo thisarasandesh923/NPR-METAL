@@ -15,6 +15,7 @@ import {
   findInvoiceDetailById,
   listIssuedInvoices,
 } from "../modules/invoices/invoices.repository.js";
+import { InvoicesController } from "../modules/invoices/invoices.controller.js";
 import { InvoicesService } from "../modules/invoices/invoices.service.js";
 import { computeLineTotalCents, formatScaledDecimal, parseScaledDecimal } from "../utils/money.js";
 
@@ -133,6 +134,26 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Unit & Migratio
         if (typeof sqlText === "string" && sqlText.includes("INSERT INTO public.audit_logs")) {
           auditLogged = true;
           return { rows: [] };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("FROM public.materials") && sqlText.includes("FOR UPDATE")) {
+          return {
+            rows: [
+              {
+                id: 1,
+                code: "3/4",
+                name: "3/4 Metal",
+                unit: "m³",
+                current_unit_price: "9000.00",
+                is_active: true,
+                pricing_type: "VARIABLE",
+                fixed_price_initialized: false,
+                fixed_price_initialized_by_user_id: null,
+                fixed_price_initialized_at: null,
+                version: 1,
+                updated_at: new Date(),
+              },
+            ],
+          };
         }
         if (typeof sqlText === "string" && sqlText.includes("FROM public.materials m")) {
           return {
@@ -400,6 +421,26 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Unit & Migratio
                 vehicle_category: "TRACTOR",
                 price_per_ft3: "220.00",
                 version: 2,
+                updated_at: new Date(),
+              },
+            ],
+          };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("FROM public.materials") && sqlText.includes("FOR UPDATE")) {
+          return {
+            rows: [
+              {
+                id: 1,
+                code: "3/4",
+                name: "3/4 Metal",
+                unit: "m³",
+                current_unit_price: "9000.00",
+                is_active: true,
+                pricing_type: "VARIABLE",
+                fixed_price_initialized: false,
+                fixed_price_initialized_by_user_id: null,
+                fixed_price_initialized_at: null,
+                version: 1,
                 updated_at: new Date(),
               },
             ],
@@ -970,5 +1011,367 @@ describe("Vehicle-Specific Material Pricing & ft³ Invoicing — Unit & Migratio
     assert.equal(detail.items[0].vehicleCategorySnapshot, null, "Legacy line item vehicleCategorySnapshot must be null");
     assert.equal(detail.items[0].quantity, "2.000");
     assert.equal(detail.items[0].unitPrice, "9000.00");
+  });
+
+  // ===========================================================================
+  // 8. PER-ITEM VEHICLE CATEGORY SUPPORT & MIGRATION 022 GOVERNANCE
+  // ===========================================================================
+  it("verifies migration 022 SQL structure, forward-only header, MIXED constraints, and trigger hardening", async () => {
+    const migrationPath = path.resolve(
+      __dirname,
+      "../../../database/migrations/022_per_item_vehicle_category.sql"
+    );
+    const sql = await readFile(migrationPath, "utf8");
+
+    assert.match(sql, /--\s*Up Migration/i);
+    assert.doesNotMatch(sql, /--\s*Down Migration/i);
+    assert.match(sql, /chk_invoices_vehicle_category/i);
+    assert.match(sql, /IN\s*\(\s*'TRACTOR'\s*,\s*'TIPPER'\s*,\s*'MIXED'\s*\)/i);
+    assert.match(sql, /chk_invoice_items_vehicle_category/i);
+    assert.match(sql, /enforce_invoice_item_pricing_integrity\(\)/i);
+    assert.match(sql, /enforce_invoice_before_update\(\)/i);
+    assert.match(sql, /verify_invoice_finalized_on_commit\(\)/i);
+    assert.match(sql, /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.enforce_invoice_item_pricing_integrity\(\)\s+FROM\s+PUBLIC/i);
+    assert.match(sql, /REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.verify_invoice_finalized_on_commit\(\)\s+FROM\s+PUBLIC/i);
+  });
+
+  it("issues MIXED-vehicle invoice with duplicate materials across TRACTOR & TIPPER and independent server rates", async () => {
+    let draftVehicleCategory: string | null = null;
+    let draftUnitSnapshot: string | null = null;
+    const insertedItems: Array<{
+      materialId: number;
+      unitPrice: string;
+      lineTotal: string;
+      unitSnapshot: string | null;
+      vehicleSnapshot: string | null;
+    }> = [];
+    let finalizedGrandTotal: string | null = null;
+
+    const mockClient = {
+      query: async (sqlText: string, params?: any[]) => {
+        if (typeof sqlText === "string" && sqlText.toLowerCase().includes("customers")) {
+          return { rows: [{ id: 10, name: "Kandy Builders", phone: "0775551122", location: "Peradeniya" }] };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("FROM public.materials m") && sqlText.includes("material_vehicle_prices")) {
+          assert.ok(sqlText.includes("ANY($2::text[])"), "Expected multi-vehicle composite rate query for MIXED items");
+          return {
+            rows: [
+              {
+                id: 1,
+                code: "3/4",
+                name: "3/4 Metal",
+                unit: "m³",
+                current_unit_price: "9000.00",
+                is_active: true,
+                pricing_type: "VARIABLE",
+                fixed_price_initialized: false,
+                version: 1,
+                updated_at: new Date(),
+                vehicle_category: "TIPPER",
+                price_per_ft3: "48.00",
+                price_per_load: null,
+                vehicle_price_version: 1,
+              },
+              {
+                id: 1,
+                code: "3/4",
+                name: "3/4 Metal",
+                unit: "m³",
+                current_unit_price: "9000.00",
+                is_active: true,
+                pricing_type: "VARIABLE",
+                fixed_price_initialized: false,
+                version: 1,
+                updated_at: new Date(),
+                vehicle_category: "TRACTOR",
+                price_per_ft3: "45.00",
+                price_per_load: null,
+                vehicle_price_version: 1,
+              },
+              {
+                id: 3,
+                code: "6X9",
+                name: "6×9 (Aggregate)",
+                unit: "m³",
+                current_unit_price: "0.00",
+                is_active: true,
+                pricing_type: "FIXED",
+                fixed_price_initialized: true,
+                version: 2,
+                updated_at: new Date(),
+                vehicle_category: "TRACTOR",
+                price_per_ft3: null,
+                price_per_load: "19000.00",
+                vehicle_price_version: 2,
+              },
+              {
+                id: 3,
+                code: "6X9",
+                name: "6×9 (Aggregate)",
+                unit: "m³",
+                current_unit_price: "0.00",
+                is_active: true,
+                pricing_type: "FIXED",
+                fixed_price_initialized: true,
+                version: 2,
+                updated_at: new Date(),
+                vehicle_category: "TIPPER",
+                price_per_ft3: null,
+                price_per_load: "36000.00",
+                vehicle_price_version: 2,
+              },
+            ],
+          };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("INSERT INTO public.invoices")) {
+          draftVehicleCategory = params?.[7];
+          draftUnitSnapshot = params?.[8];
+          return { rows: [{ id: 801, invoice_number: "NPR-INV-000801" }] };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("INSERT INTO public.invoice_items")) {
+          insertedItems.push({
+            materialId: params?.[1],
+            unitPrice: params?.[4],
+            lineTotal: params?.[5],
+            unitSnapshot: params?.[6],
+            vehicleSnapshot: params?.[7],
+          });
+          return { rows: [] };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("UPDATE public.invoices") && sqlText.includes("status = 'ISSUED'")) {
+          finalizedGrandTotal = params?.[1];
+          return { rows: [] };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("FROM public.invoice_ledger_view")) {
+          return {
+            rows: [
+              {
+                invoice_id: 801,
+                invoice_number: "NPR-INV-000801",
+                customer_id: 10,
+                customer_name_snapshot: "Kandy Builders",
+                customer_phone_snapshot: "0775551122",
+                customer_location_snapshot: "Peradeniya",
+                has_transport: true,
+                transport_fee: "2500.00",
+                subtotal: "47950.00",
+                original_grand_total: finalizedGrandTotal,
+                effective_grand_total: finalizedGrandTotal,
+                effective_paid: "0.00",
+                balance_due: finalizedGrandTotal,
+                payment_status: "UNPAID",
+                invoice_status: "ISSUED",
+                issued_by_user_id: CASHIER_USER_ID,
+                issued_by_name: "Cashier One",
+                issued_at: new Date(),
+                business_date: "2026-12-05",
+                vehicle_category: draftVehicleCategory,
+                unit_snapshot: draftUnitSnapshot,
+              },
+            ],
+          };
+        }
+        if (typeof sqlText === "string" && sqlText.includes("FROM public.invoice_items")) {
+          return {
+            rows: insertedItems.map((it, idx) => ({
+              id: idx + 1,
+              material_id: it.materialId,
+              material_name_snapshot: it.materialId === 3 ? "6×9 (Aggregate)" : "3/4 Metal",
+              quantity: idx === 0 ? "1.00" : idx === 1 ? "0.50" : "50.000",
+              unit_price: it.unitPrice,
+              line_total: it.lineTotal,
+              unit_snapshot: it.unitSnapshot,
+              vehicle_category_snapshot: it.vehicleSnapshot,
+            })),
+          };
+        }
+        return { rows: [] };
+      },
+      release: () => {},
+    };
+
+    const mockPool = {
+      connect: async () => mockClient,
+      query: async (sqlText: string, params?: any[]) => mockClient.query(sqlText, params),
+    } as any;
+
+    const service = new InvoicesService(mockPool);
+    const result = await service.issueInvoice(
+      {
+        customerId: 10,
+        items: [
+          { materialId: 3, vehicleCategory: "TRACTOR", pricingUnit: "LOAD", quantity: "1.00" },
+          { materialId: 3, vehicleCategory: "TIPPER", pricingUnit: "LOAD", quantity: "0.50" },
+          { materialId: 1, vehicleCategory: "TRACTOR", pricingUnit: "FT3", quantity: "100.000" },
+          { materialId: 1, vehicleCategory: "TIPPER", pricingUnit: "FT3", quantity: "100.000" },
+        ],
+        hasTransport: true,
+        transportFee: "2500.00",
+        idempotencyKey: "idem-mixed-vehicles-0001",
+      },
+      { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
+    );
+
+    // 1.00*19000 (19000) + 0.50*36000 (18000) + 100*45 (4500) + 100*48 (4800) = 46300 + 2500 transport = 48800.00
+    assert.equal(draftVehicleCategory, "MIXED");
+    assert.equal(draftUnitSnapshot, "MIXED");
+    assert.equal(finalizedGrandTotal, "48800.00");
+    assert.equal(result.invoice.vehicleCategory, "MIXED");
+    assert.equal(insertedItems.length, 4);
+    assert.deepEqual(
+      insertedItems.map((i) => ({ mat: i.materialId, veh: i.vehicleSnapshot, price: i.unitPrice, total: i.lineTotal })),
+      [
+        { mat: 3, veh: "TRACTOR", price: "19000.00", total: "19000.00" },
+        { mat: 3, veh: "TIPPER", price: "36000.00", total: "18000.00" },
+        { mat: 1, veh: "TRACTOR", price: "45.00", total: "4500.00" },
+        { mat: 1, veh: "TIPPER", price: "48.00", total: "4800.00" },
+      ]
+    );
+  });
+
+  it("rejects conflicting top-level vs item vehicleCategory, missing categories, 'MIXED' item values, and detects item vehicle changes in idempotency hash", async () => {
+    let queryCount = 0;
+    const mockPool = {
+      connect: async () => ({
+        query: async () => {
+          queryCount += 1;
+          return { rows: [] };
+        },
+        release: () => {},
+      }),
+    } as any;
+
+    const service = new InvoicesService(mockPool);
+
+    await assert.rejects(
+      () =>
+        service.issueInvoice(
+          {
+            customerId: 1,
+            vehicleCategory: "TRACTOR",
+            items: [{ materialId: 1, vehicleCategory: "TIPPER", quantity: "10.000" }],
+            hasTransport: false,
+            transportFee: "0.00",
+            idempotencyKey: "idem-conflict-cat-0001",
+          },
+          { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
+        ),
+      (err: unknown) => err instanceof ValidationError && /cannot conflict/i.test(err.message)
+    );
+
+    await assert.rejects(
+      () =>
+        service.issueInvoice(
+          {
+            customerId: 1,
+            items: [{ materialId: 1, quantity: "10.000" }],
+            hasTransport: false,
+            transportFee: "0.00",
+            idempotencyKey: "idem-missing-cat-0001",
+          },
+          { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
+        ),
+      (err: unknown) => err instanceof ValidationError && /specify a vehicle category/i.test(err.message)
+    );
+
+    await assert.rejects(
+      () =>
+        service.issueInvoice(
+          {
+            customerId: 1,
+            items: [{ materialId: 1, vehicleCategory: "MIXED" as any, quantity: "10.000" }],
+            hasTransport: false,
+            transportFee: "0.00",
+            idempotencyKey: "idem-mixed-item-0001",
+          },
+          { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
+        ),
+      (err: unknown) => err instanceof ValidationError && /TRACTOR or TIPPER/i.test(err.message)
+    );
+    assert.equal(queryCount, 0);
+
+    // Controller Zod validation also blocks MIXED & spoofed vehicleCategorySnapshot before hitting service
+    const controller = new InvoicesController(service);
+    await assert.rejects(
+      () =>
+        controller.create(
+          {
+            auth: { user: { id: CASHIER_USER_ID } },
+            body: {
+              customerId: 1,
+              items: [
+                {
+                  materialId: 1,
+                  vehicleCategory: "TRACTOR",
+                  vehicleCategorySnapshot: "TIPPER",
+                  quantity: "10.000",
+                },
+              ],
+              hasTransport: false,
+              transportFee: "0.00",
+              idempotencyKey: "idem-spoof-snap-0001",
+            },
+            ip: "127.0.0.1",
+            socket: { remoteAddress: "127.0.0.1" },
+          } as any,
+          {} as any
+        ),
+      (err: unknown) => err instanceof ValidationError
+    );
+
+    // Idempotency hash detects change to per-item vehicleCategory
+    const storedHash = (() => {
+      const canonical = {
+        actorUserId: CASHIER_USER_ID,
+        customerId: 10,
+        customer: null,
+        vehicleCategory: null,
+        items: [{ materialId: 1, quantity: "50.000", vehicleCategory: "TRACTOR" }],
+        hasTransport: false,
+        transportFee: "0.00",
+        initialPaymentAmount: "0.00",
+        initialPaymentNotes: null,
+      };
+      return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+    })();
+
+    const replayCheckPool = {
+      connect: async () => ({
+        query: async (sqlText: string) => {
+          if (typeof sqlText === "string" && sqlText.includes("FROM public.idempotency_records")) {
+            return {
+              rows: [
+                {
+                  operation_type: "ISSUE_INVOICE",
+                  actor_user_id: CASHIER_USER_ID,
+                  request_hash: storedHash,
+                  response_status: 201,
+                  response_payload: { invoice: { id: 99 } },
+                  expires_at: new Date(Date.now() + 60_000),
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        },
+        release: () => {},
+      }),
+    } as any;
+
+    const idemService = new InvoicesService(replayCheckPool);
+    await assert.rejects(
+      () =>
+        idemService.issueInvoice(
+          {
+            customerId: 10,
+            items: [{ materialId: 1, vehicleCategory: "TIPPER", quantity: "50.000" }],
+            hasTransport: false,
+            transportFee: "0.00",
+            idempotencyKey: "idem-per-item-replay-01",
+          },
+          { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
+        ),
+      (err: unknown) => err instanceof ConflictError && /different request/i.test(err.message)
+    );
   });
 });

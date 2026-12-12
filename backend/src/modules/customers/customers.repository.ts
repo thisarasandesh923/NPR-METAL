@@ -70,8 +70,27 @@ export async function findCustomerById(
 
 export async function insertCustomer(
   client: DbClient,
-  input: CreateCustomerInput
+  input: CreateCustomerInput,
+  createdFromIssuanceIntentId?: string | null
 ): Promise<CustomerRow> {
+  if (createdFromIssuanceIntentId) {
+    const res = await client.query<CustomerRow>(
+      `INSERT INTO public.customers (
+         name, phone, location, notes, created_from_issuance_intent_id
+       )
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, name, phone, location, notes, created_at`,
+      [
+        input.name.trim(),
+        input.phone.trim(),
+        input.location.trim(),
+        input.notes?.trim() || null,
+        createdFromIssuanceIntentId,
+      ]
+    );
+    return res.rows[0];
+  }
+
   const res = await client.query<CustomerRow>(
     `INSERT INTO public.customers (name, phone, location, notes)
      VALUES ($1, $2, $3, $4)

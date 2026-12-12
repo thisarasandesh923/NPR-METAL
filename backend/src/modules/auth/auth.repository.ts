@@ -18,7 +18,8 @@ export async function findUserForLogin(
     `SELECT id, username, password_hash, full_name, role, is_active
      FROM public.users
      WHERE LOWER(username) = $1
-     LIMIT 1`,
+     LIMIT 1
+     FOR SHARE`,
     [normalizedUsername]
   );
   return result.rows[0] ?? null;

@@ -36,6 +36,7 @@ const adjustPaymentSchema = z.object({
     .trim()
     .min(16, "Idempotency key must be at least 16 characters.")
     .max(64, "Idempotency key must be at most 64 characters."),
+  performedByUserId: z.string().uuid().optional(),
 });
 
 export class PaymentsController {
@@ -89,23 +90,18 @@ export class PaymentsController {
       );
     }
 
-    if (parsed.data.adjustmentType !== "ENTRY_REVERSAL") {
-      throw new ValidationError(
-        "Only ENTRY_REVERSAL is currently supported; customer CASH_REFUND workflow awaits owner policy confirmation."
-      );
-    }
-
     const ipAddress = (req.ip || req.socket.remoteAddress || "unknown").slice(
       0,
       45
     );
-    const result = await this.paymentsService.adjustPaymentEntryReversal(
+    const result = await this.paymentsService.adjustPayment(
       {
         paymentId,
-        adjustmentType: "ENTRY_REVERSAL",
+        adjustmentType: parsed.data.adjustmentType,
         amount: parsed.data.amount,
         reason: parsed.data.reason,
         idempotencyKey: parsed.data.idempotencyKey,
+        performedByUserId: parsed.data.performedByUserId,
       },
       {
         userId: req.auth.user.id,
@@ -120,6 +116,48 @@ export class PaymentsController {
         invoice: result.invoice,
         replayed: result.replayed,
       },
+    });
+  };
+
+  receipt = async (req: Request, res: Response): Promise<void> => {
+    if (!req.auth) {
+      throw new UnauthorizedError("Authentication required.");
+    }
+    const paymentId = Number(req.params.id);
+    if (!Number.isInteger(paymentId) || paymentId <= 0) {
+      throw new ValidationError("Valid payment ID is required.");
+    }
+    const receipt = await this.paymentsService.getPaymentReceipt(paymentId);
+    res.status(200).json({
+      success: true,
+      data: { receipt },
+    });
+  };
+
+  recoveryStatus = async (req: Request, res: Response): Promise<void> => {
+    if (!req.auth) {
+      throw new UnauthorizedError("Authentication required.");
+    }
+    const rawKey = Array.isArray(req.params.key)
+      ? req.params.key[0]
+      : req.params.key;
+    const invoiceId = Number(req.query.invoiceId);
+    if (!rawKey || rawKey.trim().length < 16) {
+      throw new ValidationError("Valid idempotency key is required.");
+    }
+    if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+      throw new ValidationError("Valid invoiceId query parameter is required.");
+    }
+
+    const result = await this.paymentsService.getPaymentRecoveryStatus({
+      idempotencyKey: rawKey,
+      invoiceId,
+      actorUserId: req.auth.user.id,
+    });
+
+    res.status(200).json({
+      success: true,
+      data: result,
     });
   };
 }

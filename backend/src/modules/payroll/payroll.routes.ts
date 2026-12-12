@@ -39,11 +39,15 @@ export function createPayrollRouters(
   payrollRouter.get("/payments/:id/adjustments", requireAuth, ownerGuard, controller.listPaymentAdjustments);
   payrollRouter.get("/advances", requireAuth, staffGuard, controller.listAdvances);
   payrollRouter.post("/advances", requireAuth, staffGuard, controller.recordAdvance);
+  payrollRouter.post("/advances/:id/adjust", requireAuth, ownerGuard, controller.adjustAdvance);
+  payrollRouter.get("/advances/:id/adjustments", requireAuth, ownerGuard, controller.listAdvanceAdjustments);
   payrollRouter.get("/payments", requireAuth, ownerGuard, controller.listSalaryPayments);
 
   const expensesRouter = Router();
   expensesRouter.get("/", requireAuth, staffGuard, controller.listExpenses);
   expensesRouter.post("/", requireAuth, staffGuard, controller.recordExpense);
+  expensesRouter.post("/:id/correct", requireAuth, ownerGuard, controller.correctExpense);
+  expensesRouter.get("/:id/adjustments", requireAuth, ownerGuard, controller.listExpenseAdjustments);
 
   return { payrollRouter, expensesRouter };
 }

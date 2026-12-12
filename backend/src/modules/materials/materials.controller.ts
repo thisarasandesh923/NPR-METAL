@@ -33,20 +33,27 @@ const createMaterialSchema = z.object({
   ]),
 });
 
-const updatePriceSchema = z.object({
-  vehicleCategory: z.enum(["TRACTOR", "TIPPER"]).optional(),
-  newPrice: z.union([z.string().trim().min(1), z.number().finite()]),
-  reason: z
-    .string({ error: "Price change reason is required." })
-    .trim()
-    .min(5, "Reason must be at least 5 characters.")
-    .max(500, "Reason must be at most 500 characters."),
-  expectedVersion: z
-    .number({ error: "expectedVersion is required." })
-    .int()
-    .positive("expectedVersion must be a positive integer."),
-  isActive: z.boolean().optional(),
-});
+const updatePriceSchema = z
+  .object({
+    vehicleCategory: z.enum(["TRACTOR", "TIPPER"]).optional(),
+    pricingUnit: z.enum(["FT3", "LOAD"]).optional(),
+    newPrice: z.union([z.string().trim().min(1), z.number().finite()]).optional(),
+    newLoadPrice: z.union([z.string().trim().min(1), z.number().finite()]).optional(),
+    reason: z
+      .string({ error: "Price change reason is required." })
+      .trim()
+      .min(5, "Reason must be at least 5 characters.")
+      .max(500, "Reason must be at most 500 characters."),
+    expectedVersion: z
+      .number({ error: "expectedVersion is required." })
+      .int()
+      .positive("expectedVersion must be a positive integer."),
+    isActive: z.boolean().optional(),
+  })
+  .refine(
+    (data) => data.newPrice !== undefined || data.newLoadPrice !== undefined,
+    { message: "Selling price is required." }
+  );
 
 const updateStatusSchema = z.object({
   isActive: z.boolean({ error: "isActive boolean is required." }),
@@ -63,13 +70,23 @@ const updateStatusSchema = z.object({
 });
 
 const initializeFixedPriceSchema = z.object({
-  tractorPricePerFt3: z.union([
-    z.string({ error: "Tractor price (Rs./ft³) is required." }).trim().min(1, "Tractor price (Rs./ft³) is required."),
-    z.number({ error: "Tractor price (Rs./ft³) must be a valid number." }).finite(),
+  tractorPricePerLoad: z.union([
+    z
+      .string({ error: "Full Tractor load price (Rs./Load) is required." })
+      .trim()
+      .min(1, "Full Tractor load price (Rs./Load) is required."),
+    z
+      .number({ error: "Full Tractor load price (Rs./Load) must be a valid number." })
+      .finite(),
   ]),
-  tipperPricePerFt3: z.union([
-    z.string({ error: "Tipper price (Rs./ft³) is required." }).trim().min(1, "Tipper price (Rs./ft³) is required."),
-    z.number({ error: "Tipper price (Rs./ft³) must be a valid number." }).finite(),
+  tipperPricePerLoad: z.union([
+    z
+      .string({ error: "Full Tipper load price (Rs./Load) is required." })
+      .trim()
+      .min(1, "Full Tipper load price (Rs./Load) is required."),
+    z
+      .number({ error: "Full Tipper load price (Rs./Load) must be a valid number." })
+      .finite(),
   ]),
   reason: z
     .string({ error: "Initialization reason is required." })
@@ -309,7 +326,9 @@ export class MaterialsController {
       {
         materialId,
         vehicleCategory: parsed.data.vehicleCategory,
+        pricingUnit: parsed.data.pricingUnit,
         newPrice: parsed.data.newPrice,
+        newLoadPrice: parsed.data.newLoadPrice,
         reason: parsed.data.reason,
         expectedVersion: parsed.data.expectedVersion,
         isActive: parsed.data.isActive,
@@ -400,6 +419,17 @@ export class MaterialsController {
       throw new ValidationError("Invalid material ID.");
     }
 
+    if (
+      req.body &&
+      typeof req.body === "object" &&
+      ("tractorPricePerFt3" in (req.body as Record<string, unknown>) ||
+        "tipperPricePerFt3" in (req.body as Record<string, unknown>))
+    ) {
+      throw new ValidationError(
+        "Fixed materials use per-load pricing. Provide tractorPricePerLoad and tipperPricePerLoad (Rs./Load); ft³ initialization fields are not accepted."
+      );
+    }
+
     const parsed = initializeFixedPriceSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new ValidationError(
@@ -414,8 +444,8 @@ export class MaterialsController {
     const material = await this.materialsService.initializeFixedMaterial(
       {
         materialId,
-        tractorPricePerFt3: parsed.data.tractorPricePerFt3,
-        tipperPricePerFt3: parsed.data.tipperPricePerFt3,
+        tractorPricePerLoad: parsed.data.tractorPricePerLoad,
+        tipperPricePerLoad: parsed.data.tipperPricePerLoad,
         reason: parsed.data.reason,
         activate: parsed.data.activate,
         expectedMaterialVersion: parsed.data.expectedMaterialVersion,

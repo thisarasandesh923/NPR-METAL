@@ -4,6 +4,7 @@ import { ApiError } from "../../../api/client.ts";
 import { Icon } from "../../../components/ui/Icon.tsx";
 import type { CustomerDetail, CustomerDirectoryItem } from "../../../types/billing.ts";
 import { formatColomboDateTime, formatLkr } from "../../../utils/formatters.ts";
+import { CustomerStatementModal } from "./CustomerStatementModal.tsx";
 
 interface CustomerDetailModalProps {
   customerId: number;
@@ -23,6 +24,7 @@ export function CustomerDetailModal({
   const [detail, setDetail] = useState<CustomerDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [showStatement, setShowStatement] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -99,6 +101,15 @@ export function CustomerDetailModal({
           </div>
 
           <div className="flex items-center gap-2">
+            {customer && (
+              <button
+                type="button"
+                onClick={() => setShowStatement(true)}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-[#124f8c] bg-white px-3.5 py-2 text-xs font-bold text-[#124f8c] shadow-sm hover:bg-blue-50"
+              >
+                <span>Account Statement</span>
+              </button>
+            )}
             {isOwner && customer && (
               <button
                 type="button"
@@ -264,7 +275,17 @@ export function CustomerDetailModal({
                             <td className="px-4 py-3">
                               <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
                                 {inv.vehicleCategory
-                                  ? `${inv.vehicleCategory} (${inv.unitSnapshot ?? "ft³"})`
+                                  ? `${
+                                      inv.vehicleCategory === "MIXED"
+                                        ? "Mixed (Tractor & Tipper)"
+                                        : inv.vehicleCategory
+                                    } (${
+                                      inv.unitSnapshot === "LOAD"
+                                        ? "Load"
+                                        : inv.unitSnapshot === "MIXED"
+                                        ? "ft³ + Load"
+                                        : (inv.unitSnapshot ?? "ft³")
+                                    })`
                                   : "m³"}
                               </span>
                             </td>
@@ -314,6 +335,18 @@ export function CustomerDetailModal({
           </button>
         </div>
       </div>
+
+      {showStatement && (
+        <CustomerStatementModal
+          customerId={customerId}
+          customerName={customer?.name}
+          onClose={() => setShowStatement(false)}
+          onSelectInvoice={(id) => {
+            setShowStatement(false);
+            onSelectInvoice(id);
+          }}
+        />
+      )}
     </div>
   );
 }

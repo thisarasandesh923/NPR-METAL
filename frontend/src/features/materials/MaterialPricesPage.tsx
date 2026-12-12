@@ -149,12 +149,30 @@ export function MaterialPricesPage() {
     void fetchAll();
   }, [fetchAll]);
 
+  function isFixedMaterial(item: MaterialCatalogItem | null | undefined): boolean {
+    return (item?.pricingType ?? "VARIABLE") === "FIXED";
+  }
+
+  function getVehicleSellingPrice(
+    item: MaterialCatalogItem | null | undefined,
+    category: VehicleCategory
+  ): string | null {
+    if (!item) return null;
+    if (isFixedMaterial(item)) {
+      return category === "TRACTOR"
+        ? (item.tractorPricePerLoad ?? item.vehiclePrices?.TRACTOR?.pricePerLoad ?? null)
+        : (item.tipperPricePerLoad ?? item.vehiclePrices?.TIPPER?.pricePerLoad ?? null);
+    }
+    return category === "TRACTOR"
+      ? (item.tractorPricePerFt3 ?? item.vehiclePrices?.TRACTOR?.pricePerFt3 ?? null)
+      : (item.tipperPricePerFt3 ?? item.vehiclePrices?.TIPPER?.pricePerFt3 ?? null);
+  }
+
   function openEditModal(item: MaterialCatalogItem, category: VehicleCategory = "TRACTOR") {
     if (!canManageMaterials && !item.isActive) {
       return;
     }
-    const currentPrice =
-      category === "TRACTOR" ? item.tractorPricePerFt3 : item.tipperPricePerFt3;
+    const currentPrice = getVehicleSellingPrice(item, category);
     setEditing({ material: item, vehicleCategory: category });
     setNewPrice(currentPrice ?? "");
     setActivateOnSave(true);
@@ -216,18 +234,20 @@ export function MaterialPricesPage() {
 
   function openInitFixedModal(item: MaterialCatalogItem) {
     if (!isOwner) return;
+    const tractorPrice = getVehicleSellingPrice(item, "TRACTOR");
+    const tipperPrice = getVehicleSellingPrice(item, "TIPPER");
     const hasBothPrices =
-      Boolean(item.tractorPricePerFt3) &&
-      Boolean(item.tipperPricePerFt3) &&
-      Number(item.tractorPricePerFt3) > 0 &&
-      Number(item.tipperPricePerFt3) > 0;
+      Boolean(tractorPrice) &&
+      Boolean(tipperPrice) &&
+      Number(tractorPrice) > 0 &&
+      Number(tipperPrice) > 0;
     setInitFixedTarget(item);
-    setInitTractorPrice(item.tractorPricePerFt3 ?? "");
-    setInitTipperPrice(item.tipperPricePerFt3 ?? "");
+    setInitTractorPrice(tractorPrice ?? "");
+    setInitTipperPrice(tipperPrice ?? "");
     setActivateOnInit(!item.isActive && !hasBothPrices);
     setInitReason(
       hasBothPrices
-        ? "Owner confirmation of existing fixed selling prices"
+        ? "Owner confirmation of existing fixed full-load selling prices"
         : ""
     );
     setInitError(null);
@@ -239,7 +259,7 @@ export function MaterialPricesPage() {
 
     const tractorErr = validatePositivePriceInput(
       initTractorPrice,
-      "Tractor Price (Rs./ft³)"
+      "Full Tractor Load Price (Rs./Load)"
     );
     if (tractorErr) {
       setInitError(tractorErr);
@@ -248,7 +268,7 @@ export function MaterialPricesPage() {
 
     const tipperErr = validatePositivePriceInput(
       initTipperPrice,
-      "Tipper Price (Rs./ft³)"
+      "Full Tipper Load Price (Rs./Load)"
     );
     if (tipperErr) {
       setInitError(tipperErr);
@@ -265,8 +285,8 @@ export function MaterialPricesPage() {
     setInitError(null);
     try {
       const updated = await initializeFixedMaterialPrices(initFixedTarget.id, {
-        tractorPricePerFt3: initTractorPrice.trim(),
-        tipperPricePerFt3: initTipperPrice.trim(),
+        tractorPricePerLoad: initTractorPrice.trim(),
+        tipperPricePerLoad: initTipperPrice.trim(),
         reason: trimmedReason,
         ...(!initFixedTarget.isActive ? { activate: activateOnInit } : {}),
         ...(initFixedTarget.version !== undefined
@@ -280,7 +300,7 @@ export function MaterialPricesPage() {
           : {}),
       });
       setNotice(
-        `Initialized fixed prices for ${updated.name} (${updated.code}): Tractor ${formatLkr(updated.tractorPricePerFt3 ?? initTractorPrice.trim())}/ft³ · Tipper ${formatLkr(updated.tipperPricePerFt3 ?? initTipperPrice.trim())}/ft³.`
+        `Initialized fixed per-load prices for ${updated.name} (${updated.code}): Tractor ${formatLkr(updated.tractorPricePerLoad ?? initTractorPrice.trim())}/Load · Tipper ${formatLkr(updated.tipperPricePerLoad ?? initTipperPrice.trim())}/Load.`
       );
       setInitFixedTarget(null);
       await fetchAll({
@@ -308,10 +328,12 @@ export function MaterialPricesPage() {
       setModalError("Please provide a business reason (at least 5 characters).");
       return;
     }
-    if ((editing.material.pricingType ?? "VARIABLE") === "FIXED") {
+    const editingIsFixed = isFixedMaterial(editing.material);
+    const unitLabel = editingIsFixed ? "Load" : "ft³";
+    if (editingIsFixed) {
       const priceErr = validatePositivePriceInput(
         newPrice,
-        `New ${editing.vehicleCategory === "TRACTOR" ? "Tractor" : "Tipper"} Price (Rs./ft³)`
+        `New Full ${editing.vehicleCategory === "TRACTOR" ? "Tractor" : "Tipper"} Load Price (Rs./Load)`
       );
       if (priceErr) {
         setModalError(priceErr);
@@ -330,14 +352,16 @@ export function MaterialPricesPage() {
     try {
       const updated = await updateMaterialPrice(editing.material.id, {
         vehicleCategory: editing.vehicleCategory,
+        pricingUnit: editingIsFixed ? "LOAD" : "FT3",
         newPrice: newPrice.trim(),
+        ...(editingIsFixed ? { newLoadPrice: newPrice.trim() } : {}),
         reason: reason.trim(),
         expectedVersion,
         isActive: canManageMaterials && !editing.material.isActive ? activateOnSave : undefined,
       });
       const catLabel = editing.vehicleCategory === "TRACTOR" ? "Tractor" : "Tipper";
       setNotice(
-        `Updated selling price for ${updated.name} to ${formatLkr(newPrice.trim())} per ft³ (${catLabel})${!editing.material.isActive && updated.isActive ? " and activated for cashier billing" : ""}. Existing issued invoices remain unchanged.`
+        `Updated selling price for ${updated.name} to ${formatLkr(newPrice.trim())} per ${unitLabel} (${catLabel})${!editing.material.isActive && updated.isActive ? " and activated for cashier billing" : ""}. Existing issued invoices remain unchanged.`
       );
       setEditing(null);
       await fetchAll({
@@ -429,8 +453,8 @@ export function MaterialPricesPage() {
           </h1>
           <p className="mt-1 text-sm text-slate-500">
             {isOwner
-              ? "Add materials, update Tractor and Tipper selling prices per cubic foot (ft³), and manage catalog status. Issued invoices retain their historical price snapshots permanently."
-              : "Add materials, update Tractor and Tipper selling prices per cubic foot (ft³), and activate or deactivate materials. All changes take effect immediately and are recorded in the Owner audit log."}
+              ? "Add materials, update Tractor and Tipper selling prices (Rs./ft³ for variable materials, Rs./Load for fixed per-load materials), and manage catalog status. Issued invoices retain their historical price snapshots permanently."
+              : "Add materials, update Tractor and Tipper selling prices (Rs./ft³ for variable materials, Rs./Load for fixed per-load materials), and activate or deactivate materials. All changes take effect immediately and are recorded in the Owner audit log."}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -485,8 +509,8 @@ export function MaterialPricesPage() {
                 <th className="px-6 py-3.5">Material</th>
                 <th className="px-6 py-3.5">Pricing</th>
                 <th className="px-6 py-3.5">Status</th>
-                <th className="px-6 py-3.5 text-right">Tractor Price (Rs./ft³)</th>
-                <th className="px-6 py-3.5 text-right">Tipper Price (Rs./ft³)</th>
+                <th className="px-6 py-3.5 text-right">Tractor Price</th>
+                <th className="px-6 py-3.5 text-right">Tipper Price</th>
                 <th className="px-6 py-3.5">Version</th>
                 <th className="px-6 py-3.5 text-right">Actions</th>
               </tr>
@@ -506,13 +530,16 @@ export function MaterialPricesPage() {
                 </tr>
               ) : (
                 materials.map((m) => {
-                  const isFixed = (m.pricingType ?? "VARIABLE") === "FIXED";
+                  const isFixed = isFixedMaterial(m);
                   const isFixedInitialized = Boolean(m.fixedPriceInitialized);
+                  const tractorPriceVal = getVehicleSellingPrice(m, "TRACTOR");
+                  const tipperPriceVal = getVehicleSellingPrice(m, "TIPPER");
+                  const unitLabel = isFixed ? "/ Load" : "/ ft³";
                   const hasBothPositivePrices =
-                    Boolean(m.tractorPricePerFt3) &&
-                    Boolean(m.tipperPricePerFt3) &&
-                    Number(m.tractorPricePerFt3) > 0 &&
-                    Number(m.tipperPricePerFt3) > 0;
+                    Boolean(tractorPriceVal) &&
+                    Boolean(tipperPriceVal) &&
+                    Number(tractorPriceVal) > 0 &&
+                    Number(tipperPriceVal) > 0;
 
                   return (
                   <tr key={m.id} className="hover:bg-slate-50/70">
@@ -524,7 +551,7 @@ export function MaterialPricesPage() {
                       {isFixed ? (
                         <div className="flex flex-col items-start gap-1">
                           <span className="inline-flex items-center rounded-full bg-purple-100 px-2.5 py-0.5 text-xs font-bold text-purple-800">
-                            Fixed Price
+                            Fixed Price per Load
                           </span>
                           {isFixedInitialized ? (
                             <span className="text-[11px] font-semibold text-emerald-700">
@@ -558,8 +585,13 @@ export function MaterialPricesPage() {
                       )}
                     </td>
                     <td className="px-6 py-4 text-right font-extrabold text-[#092547]">
-                      {m.tractorPricePerFt3 ? (
-                        formatLkr(m.tractorPricePerFt3)
+                      {tractorPriceVal ? (
+                        <span>
+                          {formatLkr(tractorPriceVal)}{" "}
+                          <span className="text-[11px] font-bold text-slate-500">
+                            {unitLabel}
+                          </span>
+                        </span>
                       ) : (
                         <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700">
                           Not Set
@@ -567,8 +599,13 @@ export function MaterialPricesPage() {
                       )}
                     </td>
                     <td className="px-6 py-4 text-right font-extrabold text-[#092547]">
-                      {m.tipperPricePerFt3 ? (
-                        formatLkr(m.tipperPricePerFt3)
+                      {tipperPriceVal ? (
+                        <span>
+                          {formatLkr(tipperPriceVal)}{" "}
+                          <span className="text-[11px] font-bold text-slate-500">
+                            {unitLabel}
+                          </span>
+                        </span>
                       ) : (
                         <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700">
                           Not Set
@@ -842,10 +879,12 @@ export function MaterialPricesPage() {
                         )}
                       </td>
                       <td className="px-6 py-3.5 text-right text-slate-500">
-                        {h.oldPrice ? formatLkr(h.oldPrice) : "Not Set"}
+                        {h.oldPrice
+                          ? `${formatLkr(h.oldPrice)}/${h.pricingUnit === "LOAD" ? "Load" : "ft³"}`
+                          : "Not Set"}
                       </td>
                       <td className="px-6 py-3.5 text-right font-bold text-emerald-700">
-                        {formatLkr(h.newPrice)}
+                        {formatLkr(h.newPrice)}/{h.pricingUnit === "LOAD" ? "Load" : "ft³"}
                       </td>
                       <td className="px-6 py-3.5 text-slate-700">
                         <div className="flex items-center gap-2">
@@ -941,7 +980,8 @@ export function MaterialPricesPage() {
                         typeof d.newTipperPrice === "string"
                           ? formatLkr(d.newTipperPrice)
                           : "—";
-                      detailSummary = `Fixed price initialized · Tractor: ${tr}/ft³ · Tipper: ${tp}/ft³${detailSummary ? ` · ${detailSummary}` : ""}`;
+                      const unitTag = d.pricingUnit === "FT3" ? "ft³" : "Load";
+                      detailSummary = `Fixed per-load price initialized · Tractor: ${tr}/${unitTag} · Tipper: ${tp}/${unitTag}${detailSummary ? ` · ${detailSummary}` : ""}`;
                     } else if (
                       item.action === "ACTIVATE_MATERIAL" ||
                       item.action === "DEACTIVATE_MATERIAL"
@@ -960,13 +1000,14 @@ export function MaterialPricesPage() {
                           : d.vehicleCategory === "TIPPER"
                           ? "Tipper"
                           : "";
+                      const unitTag = d.pricingUnit === "LOAD" ? "/Load" : "/ft³";
                       const oldP =
                         typeof d.oldPrice === "string"
-                          ? formatLkr(d.oldPrice)
+                          ? `${formatLkr(d.oldPrice)}${unitTag}`
                           : "Not Set";
                       const newP =
                         typeof d.newPrice === "string"
-                          ? formatLkr(d.newPrice)
+                          ? `${formatLkr(d.newPrice)}${unitTag}`
                           : "—";
                       detailSummary = `${cat ? `${cat}: ` : ""}${oldP} → ${newP}${detailSummary ? ` · ${detailSummary}` : ""}`;
                     }
@@ -1074,7 +1115,7 @@ export function MaterialPricesPage() {
                 type="button"
                 onClick={() => {
                   setEditing({ ...editing, vehicleCategory: "TRACTOR" });
-                  setNewPrice(editing.material.tractorPricePerFt3 ?? "");
+                  setNewPrice(getVehicleSellingPrice(editing.material, "TRACTOR") ?? "");
                 }}
                 className={`flex-1 rounded-lg py-1.5 text-xs font-bold transition ${
                   editing.vehicleCategory === "TRACTOR"
@@ -1088,7 +1129,7 @@ export function MaterialPricesPage() {
                 type="button"
                 onClick={() => {
                   setEditing({ ...editing, vehicleCategory: "TIPPER" });
-                  setNewPrice(editing.material.tipperPricePerFt3 ?? "");
+                  setNewPrice(getVehicleSellingPrice(editing.material, "TIPPER") ?? "");
                 }}
                 className={`flex-1 rounded-lg py-1.5 text-xs font-bold transition ${
                   editing.vehicleCategory === "TIPPER"
@@ -1104,17 +1145,13 @@ export function MaterialPricesPage() {
               <p className="mb-4 text-xs text-slate-500">
                 Current {editing.vehicleCategory === "TRACTOR" ? "Tractor" : "Tipper"} Price:{" "}
                 <strong className="text-[#092547]">
-                  {(editing.vehicleCategory === "TRACTOR"
-                    ? editing.material.tractorPricePerFt3
-                    : editing.material.tipperPricePerFt3)
+                  {getVehicleSellingPrice(editing.material, editing.vehicleCategory)
                     ? formatLkr(
-                        (editing.vehicleCategory === "TRACTOR"
-                          ? editing.material.tractorPricePerFt3
-                          : editing.material.tipperPricePerFt3)!
+                        getVehicleSellingPrice(editing.material, editing.vehicleCategory)!
                       )
                     : "Not Set (Rs. 0.00)"}
                 </strong>{" "}
-                / ft³ (Version v
+                / {isFixedMaterial(editing.material) ? "Load" : "ft³"} (Version v
                 {(editing.vehicleCategory === "TRACTOR"
                   ? editing.material.vehiclePrices?.TRACTOR?.version
                   : editing.material.vehiclePrices?.TIPPER?.version) ?? 1}
@@ -1122,13 +1159,13 @@ export function MaterialPricesPage() {
               </p>
             ) : (
               <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-                This aggregate is currently <strong>Inactive</strong>. Enter an approved selling price per ft³ to activate it for Cashier billing.
+                This aggregate is currently <strong>Inactive</strong>. Enter an approved selling price per {isFixedMaterial(editing.material) ? "full Load" : "ft³"} to activate it for Cashier billing.
               </div>
             )}
 
-            {(editing.material.pricingType ?? "VARIABLE") === "FIXED" && (
+            {isFixedMaterial(editing.material) && (
               <div className="mb-4 rounded-xl border border-purple-200 bg-purple-50 p-3 text-xs font-semibold text-purple-900">
-                This change will update the current selling price for future invoices and will be recorded in the audit history.
+                This fixed-load price represents the total charge for one full {editing.vehicleCategory === "TRACTOR" ? "Tractor" : "Tipper"} load (Rs./Load). Updates apply to future invoices and are recorded in the audit history.
               </div>
             )}
 
@@ -1144,7 +1181,9 @@ export function MaterialPricesPage() {
                   htmlFor="price-input"
                   className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
                 >
-                  New Unit Price (LKR per ft³)
+                  {isFixedMaterial(editing.material)
+                    ? "New Full Load Price (LKR per Load)"
+                    : "New Unit Price (LKR per ft³)"}
                 </label>
                 <input
                   id="price-input"
@@ -1324,12 +1363,13 @@ export function MaterialPricesPage() {
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>
                 <p className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-purple-700">
-                  Owner Fixed-Price Control
+                  Owner Fixed Per-Load Price Control
                 </p>
                 <h3 className="mt-0.5 text-lg font-extrabold text-[#092547]">
-                  {initFixedTarget.tractorPricePerFt3 && initFixedTarget.tipperPricePerFt3
-                    ? `Confirm Fixed Prices — ${initFixedTarget.name}`
-                    : `Initialize Fixed Prices — ${initFixedTarget.name}`}
+                  {getVehicleSellingPrice(initFixedTarget, "TRACTOR") &&
+                  getVehicleSellingPrice(initFixedTarget, "TIPPER")
+                    ? `Confirm Fixed Load Prices — ${initFixedTarget.name}`
+                    : `Initialize Fixed Load Prices — ${initFixedTarget.name}`}
                 </h3>
               </div>
               <button
@@ -1344,7 +1384,7 @@ export function MaterialPricesPage() {
             </div>
 
             <div className="mb-4 rounded-xl border border-purple-200 bg-purple-50 p-3 text-xs text-purple-900">
-              Set the standing Tractor and Tipper prices per ft³ for <strong>{initFixedTarget.name}</strong> ({initFixedTarget.code}). Once initialized by Owner, both Owner and Cashiers can update future prices with a mandatory audit reason.
+              Set the standing full-vehicle load prices (<strong>Rs./Load</strong>) for <strong>{initFixedTarget.name}</strong> ({initFixedTarget.code}). These represent the total price for 1 full Tractor or Tipper load. Once initialized by Owner, both Owner and Cashiers can update future load prices with a mandatory audit reason.
             </div>
 
             {initError && (
@@ -1363,11 +1403,11 @@ export function MaterialPricesPage() {
                     htmlFor="init-tractor-price"
                     className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
                   >
-                    Tractor Price (Rs./ft³) *
+                    Full Tractor Load Price (Rs./Load) *
                   </label>
                   <input
                     id="init-tractor-price"
-                    name="initTractorPricePerFt3"
+                    name="initTractorPricePerLoad"
                     type="number"
                     step="0.01"
                     min="0.01"
@@ -1385,11 +1425,11 @@ export function MaterialPricesPage() {
                     htmlFor="init-tipper-price"
                     className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
                   >
-                    Tipper Price (Rs./ft³) *
+                    Full Tipper Load Price (Rs./Load) *
                   </label>
                   <input
                     id="init-tipper-price"
-                    name="initTipperPricePerFt3"
+                    name="initTipperPricePerLoad"
                     type="number"
                     step="0.01"
                     min="0.01"
@@ -1462,9 +1502,10 @@ export function MaterialPricesPage() {
                   ? "Saving..."
                   : !initFixedTarget.isActive && activateOnInit
                   ? "Initialize & Activate"
-                  : initFixedTarget.tractorPricePerFt3 && initFixedTarget.tipperPricePerFt3
-                  ? "Confirm Fixed Prices"
-                  : "Initialize Fixed Prices"}
+                  : getVehicleSellingPrice(initFixedTarget, "TRACTOR") &&
+                    getVehicleSellingPrice(initFixedTarget, "TIPPER")
+                  ? "Confirm Fixed Load Prices"
+                  : "Initialize Fixed Load Prices"}
               </button>
             </div>
           </form>

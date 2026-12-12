@@ -1,9 +1,13 @@
 import type { Pool, PoolClient } from "pg";
+import { centsToDecimal, decimalToCents } from "../reports/money.js";
 import type {
+  AdvanceAdjustmentType,
   CalculationMode,
   CompensationHistoryDto,
   CompensationHistoryFilters,
   CompensationProfileDto,
+  ExpenseAdjustmentType,
+  OperationalExpenseAdjustmentDto,
   OperationalExpenseDto,
   OperationalExpenseFilters,
   PayArrangement,
@@ -14,6 +18,7 @@ import type {
   SalaryAuditHistoryFilters,
   SalaryPaymentAdjustmentDto,
   SalaryPaymentDto,
+  WorkerAdvanceAdjustmentDto,
   WorkerAdvanceDto,
   WorkerAdvanceFilters,
 } from "./payroll.types.js";
@@ -711,6 +716,9 @@ export async function listWorkerAdvances(
     worker_name: string;
     advance_date: string;
     amount: string;
+    effective_amount?: string | null;
+    adjustments_count?: number | string | null;
+    is_settled_in_approved_payroll?: boolean | null;
     reason: string;
     authorized_by_user_id: string;
     authorized_by_username: string | null;
@@ -721,6 +729,30 @@ export async function listWorkerAdvances(
     `SELECT
        wa.id, wa.advance_number, wa.worker_id, w.worker_code, w.full_name AS worker_name,
        wa.advance_date::text AS advance_date, wa.amount::text AS amount,
+       COALESCE(
+         (
+           SELECT waa.corrected_amount
+           FROM public.worker_advance_adjustments waa
+           WHERE waa.worker_advance_id = wa.id
+           ORDER BY waa.id DESC
+           LIMIT 1
+         ),
+         wa.amount
+       )::text AS effective_amount,
+       (
+         SELECT COUNT(*)::int
+         FROM public.worker_advance_adjustments waa
+         WHERE waa.worker_advance_id = wa.id
+       ) AS adjustments_count,
+       EXISTS (
+         SELECT 1
+         FROM public.payroll_entries pe
+         JOIN public.payroll_periods pp ON pp.id = pe.payroll_period_id
+         WHERE pe.worker_id = wa.worker_id
+           AND pe.status = 'APPROVED'
+           AND wa.advance_date >= pp.start_date
+           AND wa.advance_date <= pp.end_date
+       ) AS is_settled_in_approved_payroll,
        wa.reason, wa.authorized_by_owner_id AS authorized_by_user_id,
        u.username AS authorized_by_username, u.full_name AS authorized_by_name, u.role AS authorized_by_role,
        wa.created_at
@@ -733,21 +765,29 @@ export async function listWorkerAdvances(
     params
   );
 
-  return res.rows.map((r) => ({
-    id: Number(r.id),
-    advanceNumber: r.advance_number,
-    workerId: Number(r.worker_id),
-    workerCode: r.worker_code,
-    workerName: r.worker_name,
-    advanceDate: dateStr(r.advance_date),
-    amount: r.amount,
-    reason: r.reason,
-    authorizedByUserId: r.authorized_by_user_id,
-    authorizedByUsername: r.authorized_by_username ?? undefined,
-    authorizedByName: r.authorized_by_name ?? undefined,
-    authorizedByRole: r.authorized_by_role ?? undefined,
-    createdAt: r.created_at.toISOString(),
-  }));
+  return res.rows.map((r) => {
+    const effectiveAmount = r.effective_amount ?? r.amount;
+    const isVoided = Number(effectiveAmount) === 0;
+    return {
+      id: Number(r.id),
+      advanceNumber: r.advance_number,
+      workerId: Number(r.worker_id),
+      workerCode: r.worker_code,
+      workerName: r.worker_name,
+      advanceDate: dateStr(r.advance_date),
+      amount: r.amount,
+      effectiveAmount,
+      isVoided,
+      adjustmentsCount: Number(r.adjustments_count ?? 0),
+      isSettledInApprovedPayroll: Boolean(r.is_settled_in_approved_payroll),
+      reason: r.reason,
+      authorizedByUserId: r.authorized_by_user_id,
+      authorizedByUsername: r.authorized_by_username ?? undefined,
+      authorizedByName: r.authorized_by_name ?? undefined,
+      authorizedByRole: r.authorized_by_role ?? undefined,
+      createdAt: r.created_at.toISOString(),
+    };
+  });
 }
 
 export async function listSalaryPayments(
@@ -1088,8 +1128,15 @@ export async function listOperationalExpenses(
   const params: unknown[] = [];
 
   if (filters.category !== undefined && filters.category.trim() !== "") {
-    params.push(filters.category.trim());
-    conditions.push(`oe.category = $${params.length}`);
+    params.push(filters.category.trim().toUpperCase());
+    conditions.push(`UPPER(oe.category) = $${params.length}`);
+  }
+
+  if (filters.search !== undefined && filters.search.trim() !== "") {
+    params.push(`%${filters.search.trim()}%`);
+    conditions.push(
+      `(oe.expense_number ILIKE $${params.length} OR oe.category ILIKE $${params.length} OR oe.description ILIKE $${params.length} OR COALESCE(u.username, '') ILIKE $${params.length} OR COALESCE(u.full_name, '') ILIKE $${params.length})`
+    );
   }
 
   if (filters.userId !== undefined && filters.userId.trim() !== "") {
@@ -1134,6 +1181,13 @@ export async function listOperationalExpenses(
     category: string;
     description: string;
     amount: string;
+    total_adjusted_amount?: string | null;
+    effective_amount?: string | null;
+    adjustments_count?: number | string | null;
+    replaced_by_expense_id?: string | number | null;
+    replaced_by_expense_number?: string | null;
+    replaced_from_expense_id?: string | number | null;
+    replaced_from_expense_number?: string | null;
     recorded_by_user_id: string;
     recorded_by_username: string | null;
     recorded_by_name: string | null;
@@ -1141,30 +1195,74 @@ export async function listOperationalExpenses(
     created_at: Date;
   }>(
     `SELECT oe.id, oe.expense_number, oe.expense_date::text AS expense_date, oe.category, oe.description,
-            oe.amount::text AS amount, oe.recorded_by_owner_id AS recorded_by_user_id,
+            oe.amount::text AS amount,
+            COALESCE(
+              (SELECT SUM(oea.adjustment_amount) FROM public.operational_expense_adjustments oea WHERE oea.original_expense_id = oe.id),
+              0.00
+            )::NUMERIC(12, 2)::text AS total_adjusted_amount,
+            (
+              oe.amount - COALESCE(
+                (SELECT SUM(oea.adjustment_amount) FROM public.operational_expense_adjustments oea WHERE oea.original_expense_id = oe.id),
+                0.00
+              )
+            )::NUMERIC(12, 2)::text AS effective_amount,
+            (
+              SELECT COUNT(*)::int FROM public.operational_expense_adjustments oea WHERE oea.original_expense_id = oe.id
+            ) AS adjustments_count,
+            repl_adj.replacement_expense_id AS replaced_by_expense_id,
+            repl_oe.expense_number AS replaced_by_expense_number,
+            orig_adj.original_expense_id AS replaced_from_expense_id,
+            orig_oe.expense_number AS replaced_from_expense_number,
+            oe.recorded_by_owner_id AS recorded_by_user_id,
             u.username AS recorded_by_username, u.full_name AS recorded_by_name, u.role AS recorded_by_role,
             oe.created_at
      FROM public.operational_expenses oe
      LEFT JOIN public.users u ON u.id = oe.recorded_by_owner_id
+     LEFT JOIN public.operational_expense_adjustments repl_adj
+       ON repl_adj.original_expense_id = oe.id AND repl_adj.replacement_expense_id IS NOT NULL
+     LEFT JOIN public.operational_expenses repl_oe
+       ON repl_oe.id = repl_adj.replacement_expense_id
+     LEFT JOIN public.operational_expense_adjustments orig_adj
+       ON orig_adj.replacement_expense_id = oe.id
+     LEFT JOIN public.operational_expenses orig_oe
+       ON orig_oe.id = orig_adj.original_expense_id
      ${whereSql}
      ORDER BY oe.expense_date DESC, oe.id DESC
      LIMIT $${params.length - (offsetClause ? 1 : 0)}${offsetClause}`,
     params
   );
 
-  return res.rows.map((r) => ({
-    id: Number(r.id),
-    expenseNumber: r.expense_number,
-    expenseDate: dateStr(r.expense_date),
-    category: r.category,
-    description: r.description,
-    amount: r.amount,
-    recordedByUserId: r.recorded_by_user_id,
-    recordedByUsername: r.recorded_by_username ?? undefined,
-    recordedByName: r.recorded_by_name ?? undefined,
-    recordedByRole: r.recorded_by_role ?? undefined,
-    createdAt: r.created_at.toISOString(),
-  }));
+  return res.rows.map((r) => {
+    const totalAdjustedAmount = r.total_adjusted_amount ?? "0.00";
+    const effectiveAmount = r.effective_amount ?? r.amount;
+    return {
+      id: Number(r.id),
+      expenseNumber: r.expense_number,
+      expenseDate: dateStr(r.expense_date),
+      category: r.category,
+      description: r.description,
+      amount: r.amount,
+      totalAdjustedAmount,
+      effectiveAmount,
+      isReversed: Number(effectiveAmount) === 0,
+      adjustmentsCount: Number(r.adjustments_count ?? 0),
+      replacedByExpenseId:
+        r.replaced_by_expense_id !== undefined && r.replaced_by_expense_id !== null
+          ? Number(r.replaced_by_expense_id)
+          : null,
+      replacedByExpenseNumber: r.replaced_by_expense_number ?? null,
+      replacedFromExpenseId:
+        r.replaced_from_expense_id !== undefined && r.replaced_from_expense_id !== null
+          ? Number(r.replaced_from_expense_id)
+          : null,
+      replacedFromExpenseNumber: r.replaced_from_expense_number ?? null,
+      recordedByUserId: r.recorded_by_user_id,
+      recordedByUsername: r.recorded_by_username ?? undefined,
+      recordedByName: r.recorded_by_name ?? undefined,
+      recordedByRole: r.recorded_by_role ?? undefined,
+      createdAt: r.created_at.toISOString(),
+    };
+  });
 }
 
 export async function findOverlappingPayrollPeriod(
@@ -1220,7 +1318,19 @@ export async function calculateAdvancesForWorkerInPeriod(
        AND advance_date <= $3::date`,
     [workerId, startDate, endDate]
   );
-  return res.rows[0]?.total_advances ?? "0.00";
+  const deltaRes = await client.query<{ total_delta: string }>(
+    `SELECT COALESCE(SUM(waa.adjustment_delta), 0.00)::NUMERIC(12, 2)::text AS total_delta
+     FROM public.worker_advance_adjustments waa
+     JOIN public.worker_advances wa ON wa.id = waa.worker_advance_id
+     WHERE wa.worker_id = $1
+       AND wa.advance_date >= $2::date
+       AND wa.advance_date <= $3::date`,
+    [workerId, startDate, endDate]
+  );
+  const baseCents = decimalToCents(res.rows?.[0]?.total_advances ?? "0.00");
+  const deltaCents = decimalToCents(deltaRes?.rows?.[0]?.total_delta ?? "0.00");
+  const netCents = baseCents + deltaCents;
+  return centsToDecimal(netCents > 0n ? netCents : 0n);
 }
 
 export async function initializePeriodManualEntries(
@@ -1263,7 +1373,16 @@ export async function initializePeriodManualEntries(
        0.00,
        COALESCE(
          (
-           SELECT SUM(wa.amount)
+           SELECT SUM(
+             COALESCE(
+               (SELECT waa.corrected_amount
+                FROM public.worker_advance_adjustments waa
+                WHERE waa.worker_advance_id = wa.id
+                ORDER BY waa.id DESC
+                LIMIT 1),
+               wa.amount
+             )
+           )
            FROM public.worker_advances wa
            WHERE wa.worker_id = w.id
              AND wa.advance_date >= $2::date
@@ -1457,4 +1576,550 @@ export async function listSalaryAuditHistory(
       createdAt: r.created_at.toISOString(),
     };
   });
+}
+
+export async function findSalaryPaymentAdjustmentByIdempotencyKey(
+  client: DbClient,
+  idempotencyKey: string
+): Promise<{
+  id: number;
+  salaryPaymentId: number;
+  payrollEntryId: number;
+  adjustmentType: SalaryAdjustmentType;
+  correctedAmount: string;
+  authorizedByOwnerId: string;
+  reason: string;
+} | null> {
+  const res = await client.query<{
+    id: string | number;
+    salary_payment_id: string | number;
+    payroll_entry_id: string | number;
+    adjustment_type: SalaryAdjustmentType;
+    corrected_amount: string;
+    authorized_by_owner_id: string;
+    reason: string;
+  }>(
+    `SELECT id, salary_payment_id, payroll_entry_id, adjustment_type,
+            corrected_amount::text AS corrected_amount, authorized_by_owner_id, reason
+     FROM public.salary_payment_adjustments
+     WHERE idempotency_key = $1
+     LIMIT 1`,
+    [idempotencyKey]
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    salaryPaymentId: Number(r.salary_payment_id),
+    payrollEntryId: Number(r.payroll_entry_id),
+    adjustmentType: r.adjustment_type,
+    correctedAmount: r.corrected_amount,
+    authorizedByOwnerId: r.authorized_by_owner_id,
+    reason: r.reason,
+  };
+}
+
+export async function findOperationalExpenseById(
+  client: DbClient,
+  expenseId: number
+): Promise<OperationalExpenseDto | null> {
+  const res = await client.query<{
+    id: string | number;
+    expense_number: string;
+    expense_date: string;
+    category: string;
+    description: string;
+    amount: string;
+    total_adjusted_amount: string;
+    effective_amount: string;
+    adjustments_count: number;
+    replaced_by_expense_id: string | number | null;
+    replaced_by_expense_number: string | null;
+    replaced_from_expense_id: string | number | null;
+    replaced_from_expense_number: string | null;
+    recorded_by_user_id: string;
+    recorded_by_username: string | null;
+    recorded_by_name: string | null;
+    recorded_by_role: string | null;
+    created_at: Date;
+  }>(
+    `SELECT oe.id, oe.expense_number, oe.expense_date::text AS expense_date, oe.category, oe.description,
+            oe.amount::text AS amount,
+            COALESCE(
+              (SELECT SUM(oea.adjustment_amount) FROM public.operational_expense_adjustments oea WHERE oea.original_expense_id = oe.id),
+              0.00
+            )::NUMERIC(12, 2)::text AS total_adjusted_amount,
+            (
+              oe.amount - COALESCE(
+                (SELECT SUM(oea.adjustment_amount) FROM public.operational_expense_adjustments oea WHERE oea.original_expense_id = oe.id),
+                0.00
+              )
+            )::NUMERIC(12, 2)::text AS effective_amount,
+            (
+              SELECT COUNT(*)::int FROM public.operational_expense_adjustments oea WHERE oea.original_expense_id = oe.id
+            ) AS adjustments_count,
+            repl_adj.replacement_expense_id AS replaced_by_expense_id,
+            repl_oe.expense_number AS replaced_by_expense_number,
+            orig_adj.original_expense_id AS replaced_from_expense_id,
+            orig_oe.expense_number AS replaced_from_expense_number,
+            oe.recorded_by_owner_id AS recorded_by_user_id,
+            u.username AS recorded_by_username, u.full_name AS recorded_by_name, u.role AS recorded_by_role,
+            oe.created_at
+     FROM public.operational_expenses oe
+     LEFT JOIN public.users u ON u.id = oe.recorded_by_owner_id
+     LEFT JOIN public.operational_expense_adjustments repl_adj
+       ON repl_adj.original_expense_id = oe.id AND repl_adj.replacement_expense_id IS NOT NULL
+     LEFT JOIN public.operational_expenses repl_oe
+       ON repl_oe.id = repl_adj.replacement_expense_id
+     LEFT JOIN public.operational_expense_adjustments orig_adj
+       ON orig_adj.replacement_expense_id = oe.id
+     LEFT JOIN public.operational_expenses orig_oe
+       ON orig_oe.id = orig_adj.original_expense_id
+     WHERE oe.id = $1
+     LIMIT 1`,
+    [expenseId]
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    expenseNumber: r.expense_number,
+    expenseDate: dateStr(r.expense_date),
+    category: r.category,
+    description: r.description,
+    amount: r.amount,
+    totalAdjustedAmount: r.total_adjusted_amount,
+    effectiveAmount: r.effective_amount,
+    isReversed: Number(r.effective_amount) === 0,
+    adjustmentsCount: Number(r.adjustments_count),
+    replacedByExpenseId:
+      r.replaced_by_expense_id !== null ? Number(r.replaced_by_expense_id) : null,
+    replacedByExpenseNumber: r.replaced_by_expense_number,
+    replacedFromExpenseId:
+      r.replaced_from_expense_id !== null ? Number(r.replaced_from_expense_id) : null,
+    replacedFromExpenseNumber: r.replaced_from_expense_number,
+    recordedByUserId: r.recorded_by_user_id,
+    recordedByUsername: r.recorded_by_username ?? undefined,
+    recordedByName: r.recorded_by_name ?? undefined,
+    recordedByRole: r.recorded_by_role ?? undefined,
+    createdAt: r.created_at.toISOString(),
+  };
+}
+
+export async function findExpenseAdjustmentByIdempotencyKey(
+  client: DbClient,
+  idempotencyKey: string
+): Promise<{
+  id: number;
+  originalExpenseId: number;
+  adjustmentType: ExpenseAdjustmentType;
+  adjustmentAmount: string;
+  replacementExpenseId: number | null;
+  authorizedByOwnerId: string;
+  reason: string;
+} | null> {
+  const res = await client.query<{
+    id: string | number;
+    original_expense_id: string | number;
+    adjustment_type: ExpenseAdjustmentType;
+    adjustment_amount: string;
+    replacement_expense_id: string | number | null;
+    authorized_by_owner_id: string;
+    reason: string;
+  }>(
+    `SELECT id, original_expense_id, adjustment_type,
+            adjustment_amount::text AS adjustment_amount,
+            replacement_expense_id, authorized_by_owner_id, reason
+     FROM public.operational_expense_adjustments
+     WHERE idempotency_key = $1
+     LIMIT 1`,
+    [idempotencyKey]
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    originalExpenseId: Number(r.original_expense_id),
+    adjustmentType: r.adjustment_type,
+    adjustmentAmount: r.adjustment_amount,
+    replacementExpenseId:
+      r.replacement_expense_id !== null ? Number(r.replacement_expense_id) : null,
+    authorizedByOwnerId: r.authorized_by_owner_id,
+    reason: r.reason,
+  };
+}
+
+export async function insertOperationalExpenseAdjustment(
+  client: PoolClient,
+  params: {
+    originalExpenseId: number;
+    adjustmentType: ExpenseAdjustmentType;
+    adjustmentAmount: string;
+    replacementExpenseId: number | null;
+    authorizedByOwnerId: string;
+    reason: string;
+    idempotencyKey: string;
+  }
+): Promise<{ id: number; adjustmentNumber: string; createdAt: string }> {
+  const res = await client.query<{
+    id: string | number;
+    adjustment_number: string;
+    created_at: Date;
+  }>(
+    `INSERT INTO public.operational_expense_adjustments (
+       original_expense_id,
+       adjustment_type,
+       adjustment_amount,
+       replacement_expense_id,
+       authorized_by_owner_id,
+       reason,
+       idempotency_key
+     ) VALUES ($1, $2, $3::numeric(12, 2), $4, $5, $6, $7)
+     RETURNING id, adjustment_number, created_at`,
+    [
+      params.originalExpenseId,
+      params.adjustmentType,
+      params.adjustmentAmount,
+      params.replacementExpenseId,
+      params.authorizedByOwnerId,
+      params.reason,
+      params.idempotencyKey,
+    ]
+  );
+  return {
+    id: Number(res.rows[0].id),
+    adjustmentNumber: res.rows[0].adjustment_number,
+    createdAt: res.rows[0].created_at.toISOString(),
+  };
+}
+
+export async function listOperationalExpenseAdjustments(
+  client: DbClient,
+  expenseId: number
+): Promise<OperationalExpenseAdjustmentDto[]> {
+  const res = await client.query<{
+    id: string | number;
+    adjustment_number: string;
+    original_expense_id: string | number;
+    adjustment_type: ExpenseAdjustmentType;
+    adjustment_amount: string;
+    replacement_expense_id: string | number | null;
+    replacement_expense_number: string | null;
+    authorized_by_owner_id: string;
+    authorized_by_username: string | null;
+    authorized_by_name: string | null;
+    authorized_by_role: string | null;
+    reason: string;
+    created_at: Date;
+  }>(
+    `SELECT
+       oea.id, oea.adjustment_number, oea.original_expense_id, oea.adjustment_type,
+       oea.adjustment_amount::text AS adjustment_amount,
+       oea.replacement_expense_id, repl.expense_number AS replacement_expense_number,
+       oea.authorized_by_owner_id,
+       u.username AS authorized_by_username,
+       u.full_name AS authorized_by_name,
+       u.role AS authorized_by_role,
+       oea.reason, oea.created_at
+     FROM public.operational_expense_adjustments oea
+     LEFT JOIN public.operational_expenses repl ON repl.id = oea.replacement_expense_id
+     LEFT JOIN public.users u ON u.id = oea.authorized_by_owner_id
+     WHERE oea.original_expense_id = $1
+     ORDER BY oea.id ASC`,
+    [expenseId]
+  );
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    adjustmentNumber: r.adjustment_number,
+    originalExpenseId: Number(r.original_expense_id),
+    adjustmentType: r.adjustment_type,
+    adjustmentAmount: r.adjustment_amount,
+    replacementExpenseId:
+      r.replacement_expense_id !== null ? Number(r.replacement_expense_id) : null,
+    replacementExpenseNumber: r.replacement_expense_number,
+    authorizedByOwnerId: r.authorized_by_owner_id,
+    authorizedByUsername: r.authorized_by_username ?? undefined,
+    authorizedByName: r.authorized_by_name ?? undefined,
+    authorizedByRole: r.authorized_by_role ?? undefined,
+    reason: r.reason,
+    createdAt: r.created_at.toISOString(),
+  }));
+}
+
+export async function findWorkerAdvanceById(
+  client: DbClient,
+  advanceId: number
+): Promise<WorkerAdvanceDto | null> {
+  const res = await client.query<{
+    id: string | number;
+    advance_number: string;
+    worker_id: string | number;
+    worker_code: string;
+    worker_name: string;
+    advance_date: string;
+    amount: string;
+    effective_amount: string;
+    adjustments_count: number;
+    is_settled_in_approved_payroll: boolean;
+    reason: string;
+    authorized_by_user_id: string;
+    authorized_by_username: string | null;
+    authorized_by_name: string | null;
+    authorized_by_role: string | null;
+    created_at: Date;
+  }>(
+    `SELECT
+       wa.id, wa.advance_number, wa.worker_id, w.worker_code, w.full_name AS worker_name,
+       wa.advance_date::text AS advance_date, wa.amount::text AS amount,
+       COALESCE(
+         (SELECT waa.corrected_amount FROM public.worker_advance_adjustments waa WHERE waa.worker_advance_id = wa.id ORDER BY waa.id DESC LIMIT 1),
+         wa.amount
+       )::text AS effective_amount,
+       (SELECT COUNT(*)::int FROM public.worker_advance_adjustments waa WHERE waa.worker_advance_id = wa.id) AS adjustments_count,
+       EXISTS (
+         SELECT 1
+         FROM public.payroll_entries pe
+         JOIN public.payroll_periods pp ON pp.id = pe.payroll_period_id
+         WHERE pe.worker_id = wa.worker_id
+           AND pe.status = 'APPROVED'
+           AND wa.advance_date >= pp.start_date
+           AND wa.advance_date <= pp.end_date
+       ) AS is_settled_in_approved_payroll,
+       wa.reason, wa.authorized_by_owner_id AS authorized_by_user_id,
+       u.username AS authorized_by_username, u.full_name AS authorized_by_name, u.role AS authorized_by_role,
+       wa.created_at
+     FROM public.worker_advances wa
+     JOIN public.workers w ON w.id = wa.worker_id
+     LEFT JOIN public.users u ON u.id = wa.authorized_by_owner_id
+     WHERE wa.id = $1
+     LIMIT 1`,
+    [advanceId]
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    advanceNumber: r.advance_number,
+    workerId: Number(r.worker_id),
+    workerCode: r.worker_code,
+    workerName: r.worker_name,
+    advanceDate: dateStr(r.advance_date),
+    amount: r.amount,
+    effectiveAmount: r.effective_amount,
+    isVoided: Number(r.effective_amount) === 0,
+    adjustmentsCount: Number(r.adjustments_count),
+    isSettledInApprovedPayroll: Boolean(r.is_settled_in_approved_payroll),
+    reason: r.reason,
+    authorizedByUserId: r.authorized_by_user_id,
+    authorizedByUsername: r.authorized_by_username ?? undefined,
+    authorizedByName: r.authorized_by_name ?? undefined,
+    authorizedByRole: r.authorized_by_role ?? undefined,
+    createdAt: r.created_at.toISOString(),
+  };
+}
+
+export async function findLatestWorkerAdvanceAdjustment(
+  client: DbClient,
+  advanceId: number
+): Promise<{
+  id: number;
+  adjustmentNumber: string;
+  adjustmentType: AdvanceAdjustmentType;
+  priorEffectiveAmount: string;
+  correctedAmount: string;
+} | null> {
+  const res = await client.query<{
+    id: string | number;
+    adjustment_number: string;
+    adjustment_type: AdvanceAdjustmentType;
+    prior_effective_amount: string;
+    corrected_amount: string;
+  }>(
+    `SELECT id, adjustment_number, adjustment_type,
+            prior_effective_amount::text AS prior_effective_amount,
+            corrected_amount::text AS corrected_amount
+     FROM public.worker_advance_adjustments
+     WHERE worker_advance_id = $1
+     ORDER BY id DESC
+     LIMIT 1`,
+    [advanceId]
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    adjustmentNumber: r.adjustment_number,
+    adjustmentType: r.adjustment_type,
+    priorEffectiveAmount: r.prior_effective_amount,
+    correctedAmount: r.corrected_amount,
+  };
+}
+
+export async function findWorkerAdvanceAdjustmentByIdempotencyKey(
+  client: DbClient,
+  idempotencyKey: string
+): Promise<{
+  id: number;
+  workerAdvanceId: number;
+  adjustmentType: AdvanceAdjustmentType;
+  correctedAmount: string;
+  authorizedByOwnerId: string;
+  reason: string;
+} | null> {
+  const res = await client.query<{
+    id: string | number;
+    worker_advance_id: string | number;
+    adjustment_type: AdvanceAdjustmentType;
+    corrected_amount: string;
+    authorized_by_owner_id: string;
+    reason: string;
+  }>(
+    `SELECT id, worker_advance_id, adjustment_type,
+            corrected_amount::text AS corrected_amount,
+            authorized_by_owner_id, reason
+     FROM public.worker_advance_adjustments
+     WHERE idempotency_key = $1
+     LIMIT 1`,
+    [idempotencyKey]
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    workerAdvanceId: Number(r.worker_advance_id),
+    adjustmentType: r.adjustment_type,
+    correctedAmount: r.corrected_amount,
+    authorizedByOwnerId: r.authorized_by_owner_id,
+    reason: r.reason,
+  };
+}
+
+export async function findApprovedPayrollPeriodCoveringAdvance(
+  client: DbClient,
+  workerId: number,
+  advanceDate: string
+): Promise<{ periodId: number; periodLabel: string } | null> {
+  const res = await client.query<{
+    period_id: string | number;
+    period_label: string;
+  }>(
+    `SELECT pp.id AS period_id, pp.period_label
+     FROM public.payroll_entries pe
+     JOIN public.payroll_periods pp ON pp.id = pe.payroll_period_id
+     WHERE pe.worker_id = $1
+       AND pe.status = 'APPROVED'
+       AND $2::date >= pp.start_date
+       AND $2::date <= pp.end_date
+     LIMIT 1`,
+    [workerId, advanceDate]
+  );
+  const r = res.rows[0];
+  if (!r) return null;
+  return { periodId: Number(r.period_id), periodLabel: r.period_label };
+}
+
+export async function insertWorkerAdvanceAdjustment(
+  client: PoolClient,
+  params: {
+    workerAdvanceId: number;
+    workerId: number;
+    adjustmentType: AdvanceAdjustmentType;
+    priorEffectiveAmount: string;
+    correctedAmount: string;
+    adjustmentDelta: string;
+    authorizedByOwnerId: string;
+    reason: string;
+    idempotencyKey: string;
+  }
+): Promise<{ id: number; adjustmentNumber: string; createdAt: string }> {
+  const res = await client.query<{
+    id: string | number;
+    adjustment_number: string;
+    created_at: Date;
+  }>(
+    `INSERT INTO public.worker_advance_adjustments (
+       worker_advance_id,
+       worker_id,
+       adjustment_type,
+       prior_effective_amount,
+       corrected_amount,
+       adjustment_delta,
+       authorized_by_owner_id,
+       reason,
+       idempotency_key
+     ) VALUES ($1, $2, $3, $4::numeric(12, 2), $5::numeric(12, 2), $6::numeric(12, 2), $7, $8, $9)
+     RETURNING id, adjustment_number, created_at`,
+    [
+      params.workerAdvanceId,
+      params.workerId,
+      params.adjustmentType,
+      params.priorEffectiveAmount,
+      params.correctedAmount,
+      params.adjustmentDelta,
+      params.authorizedByOwnerId,
+      params.reason,
+      params.idempotencyKey,
+    ]
+  );
+  return {
+    id: Number(res.rows[0].id),
+    adjustmentNumber: res.rows[0].adjustment_number,
+    createdAt: res.rows[0].created_at.toISOString(),
+  };
+}
+
+export async function listWorkerAdvanceAdjustments(
+  client: DbClient,
+  advanceId: number
+): Promise<WorkerAdvanceAdjustmentDto[]> {
+  const res = await client.query<{
+    id: string | number;
+    adjustment_number: string;
+    worker_advance_id: string | number;
+    worker_id: string | number;
+    worker_name: string;
+    adjustment_type: AdvanceAdjustmentType;
+    prior_effective_amount: string;
+    corrected_amount: string;
+    adjustment_delta: string;
+    authorized_by_owner_id: string;
+    authorized_by_username: string | null;
+    authorized_by_name: string | null;
+    authorized_by_role: string | null;
+    reason: string;
+    created_at: Date;
+  }>(
+    `SELECT
+       waa.id, waa.adjustment_number, waa.worker_advance_id, waa.worker_id,
+       w.full_name AS worker_name, waa.adjustment_type,
+       waa.prior_effective_amount::text AS prior_effective_amount,
+       waa.corrected_amount::text AS corrected_amount,
+       waa.adjustment_delta::text AS adjustment_delta,
+       waa.authorized_by_owner_id,
+       u.username AS authorized_by_username, u.full_name AS authorized_by_name, u.role AS authorized_by_role,
+       waa.reason, waa.created_at
+     FROM public.worker_advance_adjustments waa
+     JOIN public.workers w ON w.id = waa.worker_id
+     LEFT JOIN public.users u ON u.id = waa.authorized_by_owner_id
+     WHERE waa.worker_advance_id = $1
+     ORDER BY waa.id ASC`,
+    [advanceId]
+  );
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    adjustmentNumber: r.adjustment_number,
+    workerAdvanceId: Number(r.worker_advance_id),
+    workerId: Number(r.worker_id),
+    workerName: r.worker_name,
+    adjustmentType: r.adjustment_type,
+    priorEffectiveAmount: r.prior_effective_amount,
+    correctedAmount: r.corrected_amount,
+    adjustmentDelta: r.adjustment_delta,
+    authorizedByOwnerId: r.authorized_by_owner_id,
+    authorizedByUsername: r.authorized_by_username ?? undefined,
+    authorizedByName: r.authorized_by_name ?? undefined,
+    authorizedByRole: r.authorized_by_role ?? undefined,
+    reason: r.reason,
+    createdAt: r.created_at.toISOString(),
+  }));
 }

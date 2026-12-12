@@ -2,9 +2,13 @@ export type VehicleCategory = "TRACTOR" | "TIPPER";
 
 export type MaterialPricingType = "VARIABLE" | "FIXED";
 
+export type PricingUnit = "FT3" | "LOAD";
+
 export interface MaterialVehiclePriceDto {
   vehicleCategory: VehicleCategory;
+  pricingUnit: PricingUnit;
   pricePerFt3: string | null;
+  pricePerLoad: string | null;
   version: number;
   updatedAt: string;
 }
@@ -14,6 +18,7 @@ export interface MaterialCatalogItem {
   code: string;
   name: string;
   unit: string;
+  pricingUnit: PricingUnit;
   currentUnitPrice: string;
   isActive: boolean;
   pricingType: MaterialPricingType;
@@ -25,6 +30,8 @@ export interface MaterialCatalogItem {
   vehiclePrices?: Record<VehicleCategory, MaterialVehiclePriceDto | null>;
   tractorPricePerFt3?: string | null;
   tipperPricePerFt3?: string | null;
+  tractorPricePerLoad?: string | null;
+  tipperPricePerLoad?: string | null;
 }
 
 export interface MaterialRow {
@@ -44,6 +51,7 @@ export interface MaterialRow {
     | Array<{
         vehicleCategory: VehicleCategory;
         pricePerFt3: string | null;
+        pricePerLoad?: string | null;
         version: number;
         updatedAt: string;
       }>
@@ -55,6 +63,7 @@ export interface MaterialVehiclePriceRow {
   material_id: number;
   vehicle_category: VehicleCategory;
   price_per_ft3: string | null;
+  price_per_load?: string | null;
   version: number;
   created_at: Date;
   updated_at: Date;
@@ -72,6 +81,7 @@ export interface MaterialVehiclePriceHistoryDto {
   materialCode: string;
   materialName: string;
   vehicleCategory: VehicleCategory;
+  pricingUnit: PricingUnit;
   oldPrice: string | null;
   newPrice: string;
   oldVersion: number | null;
@@ -90,8 +100,11 @@ export interface MaterialVehiclePriceHistoryRow {
   material_code: string;
   material_name: string;
   vehicle_category: VehicleCategory;
+  pricing_unit?: PricingUnit;
   old_price_per_ft3: string | null;
-  new_price_per_ft3: string;
+  new_price_per_ft3: string | null;
+  old_price_per_load?: string | null;
+  new_price_per_load?: string | null;
   old_version: number | null;
   new_version: number;
   changed_by_user_id: string;
@@ -107,6 +120,7 @@ export interface MaterialPriceHistoryDto {
   materialId: number;
   materialCode: string;
   materialName: string;
+  pricingUnit?: PricingUnit;
   oldPrice: string | null;
   newPrice: string;
   changedByUserId: string;
@@ -157,7 +171,9 @@ export interface CreateMaterialInput {
 export interface UpdateMaterialPriceInput {
   materialId: number;
   vehicleCategory?: VehicleCategory;
-  newPrice: string | number;
+  pricingUnit?: PricingUnit;
+  newPrice?: string | number;
+  newLoadPrice?: string | number;
   reason: string;
   expectedVersion: number;
   isActive?: boolean;
@@ -172,8 +188,8 @@ export interface UpdateMaterialStatusInput {
 
 export interface InitializeFixedMaterialInput {
   materialId: number;
-  tractorPricePerFt3: string | number;
-  tipperPricePerFt3: string | number;
+  tractorPricePerLoad: string | number;
+  tipperPricePerLoad: string | number;
   reason: string;
   activate?: boolean;
   expectedMaterialVersion?: number;

@@ -17,6 +17,10 @@ import { MaterialsService } from "../modules/materials/materials.service.js";
 import { runMigrations } from "../scripts/run-migrations.js";
 import {
   assertConnectedToApprovedDisposableTestDatabase,
+  createOwnedDisposableTestDatabase,
+  createOwnedDisposableTestRole,
+  dropOwnedDisposableTestDatabase,
+  dropOwnedDisposableTestRole,
   parseApprovedDisposableTestDatabaseUrl,
   resolvePsqlExecutable,
 } from "./helpers/test-db-safety.js";
@@ -151,6 +155,20 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
       policiesSql,
       /CREATE POLICY app_materials_update ON materials[^;]*?u\.role\s*=\s*'OWNER'/i
     );
+
+    const migration021Path = path.resolve(
+      __dirname,
+      "../../../database/migrations/021_fixed_per_load_pricing.sql"
+    );
+    const sql021 = await readFile(migration021Path, "utf8");
+    assert.match(sql021, /--\s*Up Migration/i);
+    assert.doesNotMatch(sql021, /--\s*Down Migration/i);
+    assert.match(sql021, /price_per_load\s+NUMERIC\(12,\s*2\)/i);
+    assert.match(sql021, /pricing_unit\s+VARCHAR\(10\)/i);
+    assert.match(sql021, /'LOAD',\s*'MIXED'/i);
+    assert.match(sql021, /enforce_material_vehicle_price_basis/i);
+    assert.match(sql021, /enforce_invoice_item_pricing_integrity/i);
+    assert.match(sql021, /REVOKE\s+(?:ALL|EXECUTE)\s+ON\s+FUNCTION/i);
   });
 
   it("2. Rejects CASHIER (403) and unauthenticated (401) attempts on POST /api/materials/:id/initialize-fixed-price", async () => {
@@ -173,8 +191,8 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           "X-Requested-With": "XMLHttpRequest",
         },
         body: JSON.stringify({
-          tractorPricePerFt3: "310.00",
-          tipperPricePerFt3: "295.00",
+          tractorPricePerLoad: "18500.00",
+          tipperPricePerLoad: "36000.00",
           reason: "Unauthorized init test",
         }),
       });
@@ -188,19 +206,39 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           Cookie: `npr_session=${CASHIER_TOKEN}`,
         },
         body: JSON.stringify({
-          tractorPricePerFt3: "310.00",
-          tipperPricePerFt3: "295.00",
+          tractorPricePerLoad: "18500.00",
+          tipperPricePerLoad: "36000.00",
           reason: "Cashier trying to initialize fixed pricing",
         }),
       });
       assert.equal(cashier.status, 403);
+
+      const legacyFt3Init = await fetch(`${baseUrl}/api/materials/12/initialize-fixed-price`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: `npr_session=${OWNER_TOKEN}`,
+        },
+        body: JSON.stringify({
+          tractorPricePerFt3: "310.00",
+          tipperPricePerFt3: "295.00",
+          reason: "Legacy ft3 fields must be rejected",
+        }),
+      });
+      assert.equal(legacyFt3Init.status, 400);
     });
 
     assert.equal(touchedDbMaterialUpdate, false);
   });
 
-  it("3. Allows OWNER to initialize fixed prices for Metal Grey atomically and records a single audit_logs event + 2 history entries", async () => {
-    const historyInserts: Array<{ category: string; oldPrice: unknown; newPrice: string }> = [];
+  it("3. Allows OWNER to initialize fixed per-load prices for Metal Grey atomically and records a single audit_logs event + 2 LOAD history entries", async () => {
+    const historyInserts: Array<{
+      category: string;
+      pricingUnit: string;
+      oldLoadPrice: unknown;
+      newLoadPrice: string;
+    }> = [];
     const auditActions: Array<{ action: string; userId: string; details: Record<string, unknown> }> = [];
     let committed = false;
 
@@ -240,6 +278,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
                   material_id: 12,
                   vehicle_category: "TIPPER",
                   price_per_ft3: null,
+                  price_per_load: null,
                   version: 1,
                   created_at: new Date(),
                   updated_at: new Date(),
@@ -249,6 +288,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
                   material_id: 12,
                   vehicle_category: "TRACTOR",
                   price_per_ft3: null,
+                  price_per_load: null,
                   version: 1,
                   created_at: new Date(),
                   updated_at: new Date(),
@@ -263,7 +303,8 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
                   id: params?.[1] === "TRACTOR" ? 24 : 23,
                   material_id: 12,
                   vehicle_category: params?.[1],
-                  price_per_ft3: params?.[0],
+                  price_per_ft3: null,
+                  price_per_load: params?.[0],
                   version: 2,
                   created_at: new Date(),
                   updated_at: new Date(),
@@ -295,8 +336,9 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           if (sqlText.includes("INSERT INTO public.material_vehicle_price_history")) {
             historyInserts.push({
               category: String(params?.[1]),
-              oldPrice: params?.[2],
-              newPrice: String(params?.[3]),
+              pricingUnit: String(params?.[8]),
+              oldLoadPrice: params?.[9],
+              newLoadPrice: String(params?.[10]),
             });
             return { rows: [] };
           }
@@ -318,9 +360,9 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
     const result = await service.initializeFixedMaterial(
       {
         materialId: 12,
-        tractorPricePerFt3: "310.00",
-        tipperPricePerFt3: "295.00",
-        reason: "Owner initial fixed pricing for Metal Grey",
+        tractorPricePerLoad: "18500.00",
+        tipperPricePerLoad: "36000.00",
+        reason: "Owner initial fixed per-load pricing for Metal Grey",
       },
       {
         userId: OWNER_USER_ID,
@@ -332,18 +374,22 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
 
     assert.equal(committed, true);
     assert.equal(result.pricingType, "FIXED");
+    assert.equal(result.pricingUnit, "LOAD");
     assert.equal(result.fixedPriceInitialized, true);
     assert.equal(result.isActive, true);
-    assert.equal(result.tractorPricePerFt3, "310.00");
-    assert.equal(result.tipperPricePerFt3, "295.00");
+    assert.equal(result.tractorPricePerLoad, "18500.00");
+    assert.equal(result.tipperPricePerLoad, "36000.00");
+    assert.equal(result.tractorPricePerFt3, null);
+    assert.equal(result.tipperPricePerFt3, null);
     assert.deepEqual(historyInserts, [
-      { category: "TRACTOR", oldPrice: null, newPrice: "310.00" },
-      { category: "TIPPER", oldPrice: null, newPrice: "295.00" },
+      { category: "TRACTOR", pricingUnit: "LOAD", oldLoadPrice: null, newLoadPrice: "18500.00" },
+      { category: "TIPPER", pricingUnit: "LOAD", oldLoadPrice: null, newLoadPrice: "36000.00" },
     ]);
     assert.equal(auditActions.length, 1);
     assert.equal(auditActions[0].action, "INITIALIZE_FIXED_MATERIAL_PRICE");
     assert.equal(auditActions[0].userId, OWNER_USER_ID);
     assert.equal(auditActions[0].details.pricingType, "FIXED");
+    assert.equal(auditActions[0].details.pricingUnit, "LOAD");
   });
 
   it("4. Blocks CASHIER from modifying unconfirmed fixed price (6X9 before Owner init), and permits CASHIER after initialization with valid reason", async () => {
@@ -355,6 +401,26 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           if (sqlText === "BEGIN" || sqlText === "COMMIT" || sqlText === "ROLLBACK") {
             return { rows: [] };
           }
+          if (sqlText.includes("FROM public.materials") && sqlText.includes("FOR UPDATE")) {
+            return {
+              rows: [
+                {
+                  id: 3,
+                  code: "6X9",
+                  name: "6×9 (Aggregate)",
+                  unit: "m³",
+                  current_unit_price: "18000.00",
+                  is_active: true,
+                  pricing_type: "FIXED",
+                  fixed_price_initialized: fixedInitialized,
+                  fixed_price_initialized_by_user_id: null,
+                  fixed_price_initialized_at: null,
+                  version: 1,
+                  updated_at: new Date(),
+                },
+              ],
+            };
+          }
           if (sqlText.includes("FROM public.material_vehicle_prices mvp")) {
             return {
               rows: [
@@ -363,6 +429,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
                   material_id: 3,
                   vehicle_category: "TRACTOR",
                   price_per_ft3: "240.00",
+                  price_per_load: "18000.00",
                   version: 1,
                   updated_at: new Date(),
                   material_name: "6×9 (Aggregate)",
@@ -382,7 +449,8 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
                   id: 7,
                   material_id: 3,
                   vehicle_category: "TRACTOR",
-                  price_per_ft3: String(params?.[0]),
+                  price_per_ft3: "240.00",
+                  price_per_load: String(params?.[0]),
                   version: 2,
                   updated_at: new Date(),
                 },
@@ -404,7 +472,8 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           {
             materialId: 3,
             vehicleCategory: "TRACTOR",
-            newPrice: "255.00",
+            pricingUnit: "LOAD",
+            newLoadPrice: "19500.00",
             reason: "Cashier trying to edit unconfirmed 6x9",
             expectedVersion: 1,
           },
@@ -413,22 +482,41 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
       (err: unknown) => err instanceof ForbiddenError
     );
 
-    // 4b. After Owner confirmation, Cashier CAN edit Tractor price independently with valid reason
+    // 4b. After Owner confirmation, legacy ft3 update without pricingUnit: "LOAD" is rejected
     fixedInitialized = true;
+    await assert.rejects(
+      () =>
+        service.updatePrice(
+          {
+            materialId: 3,
+            vehicleCategory: "TRACTOR",
+            newPrice: "19500.00",
+            reason: "Missing explicit LOAD unit check",
+            expectedVersion: 1,
+          },
+          { userId: CASHIER_USER_ID, username: "cashier_sarath", role: "CASHIER", ipAddress: "127.0.0.1" }
+        ),
+      (err: unknown) => err instanceof ValidationError && /explicit per-load pricing/i.test(err.message)
+    );
+
+    // 4c. After Owner confirmation, Cashier CAN edit Tractor load price independently with valid reason
     const updated = await service.updatePrice(
       {
         materialId: 3,
         vehicleCategory: "TRACTOR",
-        newPrice: "255.00",
-        reason: "Updated standing Tractor fixed price after market shift",
+        pricingUnit: "LOAD",
+        newLoadPrice: "19500.00",
+        reason: "Updated standing Tractor fixed load price after market shift",
         expectedVersion: 1,
       },
       { userId: CASHIER_USER_ID, username: "cashier_sarath", role: "CASHIER", ipAddress: "127.0.0.1" }
     );
     assert.equal(updated.pricingType, "FIXED");
+    assert.equal(updated.pricingUnit, "LOAD");
     assert.equal(updated.fixedPriceInitialized, true);
-    assert.equal(updated.tractorPricePerFt3, "255.00");
-    assert.equal(updated.tipperPricePerFt3, null);
+    assert.equal(updated.tractorPricePerLoad, "19500.00");
+    assert.equal(updated.tractorPricePerFt3, null);
+    assert.equal(updated.tipperPricePerLoad, null);
   });
 
   it("5. Rejects missing/whitespace-only reason, invalid prices, legacy m³ updates on FIXED materials, and classification spoofing", async () => {
@@ -551,13 +639,13 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           if (sqlText.includes("FROM public.material_vehicle_prices") && sqlText.includes("FOR UPDATE")) {
             return {
               rows: [
-                { id: 1, material_id: 12, vehicle_category: "TIPPER", price_per_ft3: null, version: 1, created_at: new Date(), updated_at: new Date() },
-                { id: 2, material_id: 12, vehicle_category: "TRACTOR", price_per_ft3: null, version: 1, created_at: new Date(), updated_at: new Date() },
+                { id: 1, material_id: 12, vehicle_category: "TIPPER", price_per_ft3: null, price_per_load: null, version: 1, created_at: new Date(), updated_at: new Date() },
+                { id: 2, material_id: 12, vehicle_category: "TRACTOR", price_per_ft3: null, price_per_load: null, version: 1, created_at: new Date(), updated_at: new Date() },
               ],
             };
           }
           if (sqlText.includes("UPDATE public.material_vehicle_prices")) {
-            return { rows: [{ id: 1, material_id: 12, vehicle_category: "TRACTOR", price_per_ft3: "310.00", version: 2, created_at: new Date(), updated_at: new Date() }] };
+            return { rows: [{ id: 1, material_id: 12, vehicle_category: "TRACTOR", price_per_ft3: null, price_per_load: "18500.00", version: 2, created_at: new Date(), updated_at: new Date() }] };
           }
           if (sqlText.includes("UPDATE public.materials") && sqlText.includes("fixed_price_initialized = true")) {
             return {
@@ -606,8 +694,8 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
         matService.initializeFixedMaterial(
           {
             materialId: 12,
-            tractorPricePerFt3: "310.00",
-            tipperPricePerFt3: "295.00",
+            tractorPricePerLoad: "18500.00",
+            tipperPricePerLoad: "36000.00",
             reason: "Owner init rollback verification",
           },
           { userId: OWNER_USER_ID, username: "owner_nalaka", role: "OWNER", ipAddress: "127.0.0.1" }
@@ -617,7 +705,7 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
     assert.equal(rolledBack, true);
     assert.equal(committed, false);
 
-    // 6c. Billing rejects 0.00 unit price
+    // 6c. Billing rejects 0.00 full-load price
     const invService = new InvoicesService({
       connect: async () => ({
         query: async (sqlText: string) => {
@@ -636,10 +724,12 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
                   current_unit_price: "0.00",
                   is_active: true,
                   pricing_type: "FIXED",
+                  fixed_price_initialized: true,
                   version: 1,
                   updated_at: new Date(),
                   vehicle_category: "TRACTOR",
-                  price_per_ft3: "0.00",
+                  price_per_ft3: null,
+                  price_per_load: "0.00",
                   vehicle_price_version: 1,
                 },
               ],
@@ -657,14 +747,14 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           {
             customerId: 1,
             vehicleCategory: "TRACTOR",
-            items: [{ materialId: 12, quantity: "5.000" }],
+            items: [{ materialId: 12, quantity: "1.00", pricingUnit: "LOAD" }],
             hasTransport: false,
             transportFee: "0.00",
             idempotencyKey: "zero-price-block-key-0001",
           },
           { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
         ),
-      (err: unknown) => err instanceof ValidationError && /positive unit selling price/i.test(err.message)
+      (err: unknown) => err instanceof ValidationError && /positive full-load price/i.test(err.message)
     );
   });
 
@@ -696,8 +786,8 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           if (sqlText.includes("FROM public.material_vehicle_prices") && sqlText.includes("FOR UPDATE")) {
             return {
               rows: [
-                { id: 1, material_id: 3, vehicle_category: "TIPPER", price_per_ft3: "230.00", version: 1, created_at: new Date(), updated_at: new Date() },
-                { id: 2, material_id: 3, vehicle_category: "TRACTOR", price_per_ft3: "240.00", version: 1, created_at: new Date(), updated_at: new Date() },
+                { id: 1, material_id: 3, vehicle_category: "TIPPER", price_per_ft3: "230.00", price_per_load: null, version: 1, created_at: new Date(), updated_at: new Date() },
+                { id: 2, material_id: 3, vehicle_category: "TRACTOR", price_per_ft3: "240.00", price_per_load: null, version: 1, created_at: new Date(), updated_at: new Date() },
               ],
             };
           }
@@ -708,7 +798,8 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
                   id: params?.[1] === "TRACTOR" ? 2 : 1,
                   material_id: 3,
                   vehicle_category: params?.[1],
-                  price_per_ft3: params?.[0],
+                  price_per_ft3: null,
+                  price_per_load: params?.[0],
                   version: 2,
                   created_at: new Date(),
                   updated_at: new Date(),
@@ -747,9 +838,9 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
     const confirmedInactive = await service.initializeFixedMaterial(
       {
         materialId: 3,
-        tractorPricePerFt3: "240.00",
-        tipperPricePerFt3: "230.00",
-        reason: "Owner confirms previously deactivated 6x9 without reactivating",
+        tractorPricePerLoad: "18000.00",
+        tipperPricePerLoad: "34000.00",
+        reason: "Owner configures previously deactivated 6x9 without reactivating",
       },
       { userId: OWNER_USER_ID, username: "owner_nalaka", role: "OWNER", ipAddress: "127.0.0.1" }
     );
@@ -851,8 +942,8 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
           Cookie: `npr_session=${OWNER_TOKEN}`,
         },
         body: JSON.stringify({
-          tractorPricePerFt3: "310.00",
-          tipperPricePerFt3: "295.00",
+          tractorPricePerLoad: "18500.00",
+          tipperPricePerLoad: "36000.00",
           reason: "Spoof metadata field check",
           fixedPriceInitializedByUserId: CASHIER_USER_ID,
         }),
@@ -951,5 +1042,249 @@ describe("Fixed Material Pricing (6×9 & Metal Grey) — Unit, Security & RBAC T
         }),
       /MIGRATION_LOCK_TIMEOUT_MS/
     );
+
+    // R02 Safe resource ownership: never execute DROP before CREATE, refuse existing DB/role, track ownership only after success
+    const seenSql: string[] = [];
+    const preExistingMockClient = {
+      query: async (sql: string) => {
+        seenSql.push(sql);
+        if (sql.includes("current_database()")) {
+          return { rows: [{ db: "npr_test_db", addr: "127.0.0.1", port: 55432 }] } as any;
+        }
+        return { rows: [{ exists: 1 }] } as any;
+      },
+    };
+    const ownedDbsUnit = new Set<string>();
+    const ownedRolesUnit = new Set<string>();
+    const sampleSynthDb = "npr_synth_rehearsal_a1b2c3d4";
+    const sampleSynthRole = "synth_bak_role_a1b2c3";
+
+    await assert.rejects(
+      () =>
+        createOwnedDisposableTestDatabase(
+          preExistingMockClient,
+          sampleSynthDb,
+          "npr_test_db",
+          ownedDbsUnit
+        ),
+      /already exists/
+    );
+    assert.equal(ownedDbsUnit.has(sampleSynthDb), false);
+    assert.equal(
+      seenSql.some((s) => /\bDROP\b/i.test(s)),
+      false,
+      "createOwnedDisposableTestDatabase must never issue DROP statements"
+    );
+
+    await assert.rejects(
+      () =>
+        createOwnedDisposableTestRole(
+          preExistingMockClient,
+          sampleSynthRole,
+          "StrongPass!2026",
+          "npr_test_db",
+          ownedRolesUnit
+        ),
+      /already exists/
+    );
+    assert.equal(ownedRolesUnit.has(sampleSynthRole), false);
+    assert.equal(
+      seenSql.some((s) => /\bDROP\b/i.test(s)),
+      false,
+      "createOwnedDisposableTestRole must never issue DROP statements"
+    );
+
+    await assert.rejects(
+      () =>
+        dropOwnedDisposableTestDatabase(
+          preExistingMockClient,
+          sampleSynthDb,
+          "npr_test_db",
+          ownedDbsUnit
+        ),
+      /not owned by this test execution/
+    );
+    await assert.rejects(
+      () =>
+        dropOwnedDisposableTestRole(
+          preExistingMockClient,
+          sampleSynthRole,
+          "npr_test_db",
+          ownedRolesUnit
+        ),
+      /not owned by this test execution/
+    );
+
+    // Failed CREATE must NOT register ownership
+    const failCreateClient = {
+      query: async (sql: string) => {
+        if (sql.includes("current_database()")) {
+          return { rows: [{ db: "npr_test_db", addr: "127.0.0.1", port: 55432 }] } as any;
+        }
+        if (sql.includes("pg_database") || sql.includes("pg_roles")) {
+          return { rows: [] } as any;
+        }
+        throw new Error("simulated CREATE failure");
+      },
+    };
+    await assert.rejects(
+      () =>
+        createOwnedDisposableTestDatabase(
+          failCreateClient,
+          sampleSynthDb,
+          "npr_test_db",
+          ownedDbsUnit
+        ),
+      /simulated CREATE failure/
+    );
+    assert.equal(ownedDbsUnit.has(sampleSynthDb), false);
+
+    await assert.rejects(
+      () =>
+        createOwnedDisposableTestRole(
+          failCreateClient,
+          sampleSynthRole,
+          "StrongPass!2026",
+          "npr_test_db",
+          ownedRolesUnit
+        ),
+      /simulated CREATE failure/
+    );
+    assert.equal(ownedRolesUnit.has(sampleSynthRole), false);
+  });
+
+  it("9. Enforces per-load quantity boundaries (0.01..100.00, 2 decimals), explicit pricingUnit, anti-tampering, and mixed invoice math", async () => {
+    // Controller rejects client-supplied pricing/unit tampering
+    const app = makeMockApp({
+      query: async (sqlText: string, params?: unknown[]) => {
+        const sess = handleSessionLookup(sqlText, params);
+        if (sess) return sess;
+        if (sqlText.includes("UPDATE public.user_sessions")) return { rows: [] };
+        return { rows: [] };
+      },
+    });
+    await withServer(app, async (baseUrl) => {
+      const tamperRes = await fetch(`${baseUrl}/api/invoices`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+          Cookie: `npr_session=${CASHIER_TOKEN}`,
+        },
+        body: JSON.stringify({
+          customerId: 1,
+          vehicleCategory: "TRACTOR",
+          items: [{ materialId: 3, quantity: "1.00", pricingUnit: "LOAD", unitPrice: "1.00" }],
+          hasTransport: false,
+          transportFee: "0.00",
+          idempotencyKey: "tamper-test-key-0001",
+        }),
+      });
+      assert.equal(tamperRes.status, 400);
+    });
+
+    const invService = new InvoicesService({
+      connect: async () => ({
+        query: async (sqlText: string) => {
+          if (sqlText === "BEGIN" || sqlText === "COMMIT" || sqlText === "ROLLBACK") return { rows: [] };
+          if (sqlText.includes("FROM public.customers")) {
+            return { rows: [{ id: 1, name: "Cust", phone: "0771234567", location: "Site" }] };
+          }
+          if (sqlText.includes("FROM public.materials m") && sqlText.includes("WHERE m.id = ANY")) {
+            return {
+              rows: [
+                {
+                  id: 3,
+                  code: "6X9",
+                  name: "6×9 (Aggregate)",
+                  unit: "m³",
+                  current_unit_price: "10250.00",
+                  is_active: true,
+                  pricing_type: "FIXED",
+                  fixed_price_initialized: true,
+                  version: 2,
+                  updated_at: new Date(),
+                  vehicle_category: "TRACTOR",
+                  price_per_ft3: "240.00",
+                  price_per_load: "18500.00",
+                  vehicle_price_version: 2,
+                },
+                {
+                  id: 1,
+                  code: "3/4",
+                  name: "3/4 Metal",
+                  unit: "m³",
+                  current_unit_price: "12000.00",
+                  is_active: true,
+                  pricing_type: "VARIABLE",
+                  fixed_price_initialized: false,
+                  version: 1,
+                  updated_at: new Date(),
+                  vehicle_category: "TRACTOR",
+                  price_per_ft3: "250.00",
+                  price_per_load: null,
+                  vehicle_price_version: 1,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        },
+        release: () => {},
+      }),
+    } as any);
+
+    // Rejects missing pricingUnit or FT3 on FIXED material
+    await assert.rejects(
+      () =>
+        invService.issueInvoice(
+          {
+            customerId: 1,
+            vehicleCategory: "TRACTOR",
+            items: [{ materialId: 3, quantity: "1.00" }],
+            hasTransport: false,
+            transportFee: "0.00",
+            idempotencyKey: "missing-unit-key-0001",
+          },
+          { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
+        ),
+      (err: unknown) => err instanceof ValidationError && /pricingUnit: "LOAD"/i.test(err.message)
+    );
+
+    // Rejects LOAD pricingUnit on VARIABLE material
+    await assert.rejects(
+      () =>
+        invService.issueInvoice(
+          {
+            customerId: 1,
+            vehicleCategory: "TRACTOR",
+            items: [{ materialId: 1, quantity: "1.00", pricingUnit: "LOAD" }],
+            hasTransport: false,
+            transportFee: "0.00",
+            idempotencyKey: "load-on-var-key-0001",
+          },
+          { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
+        ),
+      (err: unknown) => err instanceof ValidationError && /does not accept per-load pricing/i.test(err.message)
+    );
+
+    // Rejects invalid load quantities (0, 0.00, 0.005, 1.125, 100.01)
+    for (const badQty of ["0", "0.00", "0.005", "1.125", "100.01", "-1.00"]) {
+      await assert.rejects(
+        () =>
+          invService.issueInvoice(
+            {
+              customerId: 1,
+              vehicleCategory: "TRACTOR",
+              items: [{ materialId: 3, quantity: badQty, pricingUnit: "LOAD" }],
+              hasTransport: false,
+              transportFee: "0.00",
+              idempotencyKey: `bad-qty-${badQty}`,
+            },
+            { userId: CASHIER_USER_ID, ipAddress: "127.0.0.1" }
+          ),
+        (err: unknown) => err instanceof ValidationError
+      );
+    }
   });
 });

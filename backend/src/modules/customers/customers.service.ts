@@ -24,6 +24,11 @@ import type {
   CustomerRow,
   UpdateCustomerInput,
 } from "./customers.types.js";
+import {
+  fetchCustomerStatement,
+  type CustomerStatementResult,
+} from "./customer-statement.repository.js";
+import type { ReportingPeriodInput } from "../reports/reporting-period.js";
 
 function mapCustomerRow(row: CustomerRowWithBalance | CustomerRow): CustomerDto {
   return {
@@ -209,5 +214,16 @@ export class CustomersService {
     } finally {
       client.release();
     }
+  }
+
+  async getCustomerStatement(
+    customerId: number,
+    query: ReportingPeriodInput & { page?: number; pageSize?: number }
+  ): Promise<CustomerStatementResult> {
+    const statement = await fetchCustomerStatement(this.pool, customerId, query);
+    if (!statement) {
+      throw new NotFoundError("Customer not found.");
+    }
+    return statement;
   }
 }

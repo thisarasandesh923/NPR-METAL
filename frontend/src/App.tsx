@@ -20,7 +20,9 @@ import { NewInvoicePage } from "./features/invoices/components/NewInvoicePage.ts
 import { MaterialPricesPage } from "./features/materials/MaterialPricesPage.tsx";
 import { DailyOperationsPage } from "./features/operations/DailyOperationsPage.tsx";
 import { WorkersMachinesPage } from "./features/operations/WorkersMachinesPage.tsx";
+import { CashierAdminPage } from "./features/owner/components/CashierAdminPage.tsx";
 import { OwnerDashboard } from "./features/owner/components/OwnerDashboard.tsx";
+import { OutstandingCollectionsPage } from "./features/collections/OutstandingCollectionsPage.tsx";
 import { PayrollPage } from "./features/payroll/PayrollPage.tsx";
 import type { AppScreen } from "./types/auth.ts";
 
@@ -33,6 +35,7 @@ export function AuthenticatedAppShell() {
     userId: string | null;
     screen: AppScreen;
     selectedInvoiceId?: number;
+    replacesInvoiceId?: number;
   }>(() => {
     if (user) {
       const saved = getSavedNavigation(user);
@@ -103,7 +106,11 @@ export function AuthenticatedAppShell() {
           return authorized;
         })();
 
-        const navigateTo = (nextScreen: AppScreen, invoiceId?: number) => {
+        const navigateTo = (
+          nextScreen: AppScreen,
+          invoiceId?: number,
+          replacesInvoiceId?: number
+        ) => {
           const authorized = resolveAuthorizedScreen(user.role, nextScreen);
           const effectiveScreen =
             authorized === "invoice-detail" && (!invoiceId || invoiceId <= 0)
@@ -111,12 +118,17 @@ export function AuthenticatedAppShell() {
               : authorized;
           const effectiveInvoiceId =
             effectiveScreen === "invoice-detail" ? invoiceId : undefined;
+          const effectiveReplacesId =
+            effectiveScreen === "new-invoice" && user.role === "OWNER"
+              ? replacesInvoiceId
+              : undefined;
 
           saveNavigation(user, effectiveScreen, effectiveInvoiceId);
           setScreenState({
             userId: user.id,
             screen: effectiveScreen,
             selectedInvoiceId: effectiveInvoiceId,
+            replacesInvoiceId: effectiveReplacesId,
           });
         };
 
@@ -183,6 +195,15 @@ export function AuthenticatedAppShell() {
                 >
                   <WorkersMachinesPage />
                 </ProtectedRoute>
+              ) : activeScreen === "cashier-admin" ? (
+                <ProtectedRoute
+                  allowedRoles={["OWNER"]}
+                  onFallbackHome={() =>
+                    navigateTo(getDefaultScreenForRole(user.role))
+                  }
+                >
+                  <CashierAdminPage />
+                </ProtectedRoute>
               ) : activeScreen === "payroll" ? (
                 <ProtectedRoute
                   allowedRoles={["OWNER", "CASHIER"]}
@@ -208,6 +229,7 @@ export function AuthenticatedAppShell() {
                 <DailyOperationsPage user={user} />
               ) : activeScreen === "new-invoice" ? (
                 <NewInvoicePage
+                  replacesInvoiceId={screenState.replacesInvoiceId}
                   onCancel={() => navigateTo(getDefaultScreenForRole(user.role))}
                 />
               ) : activeScreen === "invoices" ? (
@@ -215,6 +237,15 @@ export function AuthenticatedAppShell() {
                   onSelectInvoice={openInvoice}
                   onCreateInvoice={() => navigateTo("new-invoice")}
                 />
+              ) : activeScreen === "outstanding-collections" ? (
+                <ProtectedRoute
+                  allowedRoles={["OWNER", "CASHIER"]}
+                  onFallbackHome={() =>
+                    navigateTo(getDefaultScreenForRole(user.role))
+                  }
+                >
+                  <OutstandingCollectionsPage onSelectInvoice={openInvoice} />
+                </ProtectedRoute>
               ) : activeScreen === "invoice-detail" &&
                 screenState.selectedInvoiceId !== undefined ? (
                 <InvoiceDetailPage
@@ -222,6 +253,10 @@ export function AuthenticatedAppShell() {
                   userRole={user.role}
                   onBack={() => navigateTo("invoices")}
                   onCreateAnother={() => navigateTo("new-invoice")}
+                  onSelectInvoice={openInvoice}
+                  onCreateReplacement={(origId) =>
+                    navigateTo("new-invoice", undefined, origId)
+                  }
                 />
               ) : activeScreen === "cashier-dashboard" ? (
                 <ProtectedRoute

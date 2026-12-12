@@ -54,6 +54,7 @@ export interface Translations {
   navCashierDashboard: string;
   navNewInvoice: string;
   navInvoiceHistory: string;
+  navOutstandingCollections: string;
   navCustomers: string;
   navDailyOperations: string;
   navOwnerDashboard: string;
@@ -99,13 +100,16 @@ export interface Translations {
   sellingPriceCategorySubtitle: string;
   vehicleCategoryTractor: string;
   vehicleCategoryTipper: string;
+  vehicleCategoryMixed: string;
   unconfiguredPriceAlert: string;
   stepMaterials: string;
   stepMaterialsSubtitle: string;
   serverLockedPrices: string;
   materialCol: string;
+  vehicleCol: string;
   quantityCol: string;
   unitPriceCol: string;
+  loadUnitLabel: string;
   lineTotalCol: string;
   removeCol: string;
   selectMaterialPlaceholder: string;
@@ -210,6 +214,141 @@ export interface Translations {
   addNewRowBtn: string;
   noOperationsRecords: string;
   returnReasonLabel: string;
+
+  // Stage 06A: Payment Receipts & Customer Statements
+  viewPrintReceiptBtn: string;
+  paymentReceiptTitle: string;
+  printReceiptBtn: string;
+  accountStatementBtn: string;
+  customerStatementTitle: string;
+  printStatementBtn: string;
+
+  // Stage 07B.2: Multi-Invoice Collections, Payment Intents & Combined Receipts
+  collectCustomerPaymentBtn: string;
+  manualAllocationLabel: string;
+  fifoAllocationLabel: string;
+  paymentAmountLabel: string;
+  cashTenderedLabel: string;
+  changeReturnedLabel: string;
+  totalAllocatedLabel: string;
+  remainingUnallocatedLabel: string;
+  reviewPaymentBtn: string;
+  confirmAndSubmitPaymentBtn: string;
+  pendingPaymentRecoveryTitle: string;
+  checkPaymentStatusBtn: string;
+  requiresOwnerReviewBadge: string;
+  combinedCollectionReceiptTitle: string;
+  stalePreviewWarning: string;
+  unresolvedPaymentNotice: string;
+  cancellationReasonLabel: string;
+  cancelDraftIntentBtn: string;
+  ownerCancelReadyBtn: string;
+  supersedeReconfirmBtn: string;
+  pendingInvoiceRecoveryTitle: string;
+  unresolvedInvoiceNotice: string;
+  recentCommittedInvoicesTitle: string;
+  checkInvoiceStatusBtn: string;
+  resumeDraftInvoiceBtn: string;
+  viewPrintInvoiceBtn: string;
+  noUnresolvedInvoices: string;
+  expiredDraftNotice: string;
+  readyInvoiceConfirmTitle: string;
+  confirmAndIssueInvoiceBtn: string;
+  cashNotCollectedOption: string;
+  cashReturnedToCustomerOption: string;
+  statusDraftLabel: string;
+  statusReadyLabel: string;
+  statusCheckingLabel: string;
+  statusCommittedLabel: string;
+  statusCancelledLabel: string;
+  // Stage 08: Expense Management
+  expenseManagementTitle: string;
+  expCatSalaryPayments: string;
+  expCatSalaryAdvances: string;
+  expCatFuel: string;
+  expCatDriverTips: string;
+  expCatElectricity: string;
+  expCatWater: string;
+  expCatTea: string;
+  expCatLunch: string;
+  expCatOther: string;
+  expenseSearchPlaceholder: string;
+  allCategoriesOption: string;
+  filterDateFromLabel: string;
+  filterDateToLabel: string;
+  clearFiltersBtn: string;
+  expenseTotalLabel: string;
+  expenseCountLabel: string;
+  noExpensesFound: string;
+  salaryGuidanceBanner: string;
+  goToSalaryPaymentsBtn: string;
+  goToSalaryAdvancesBtn: string;
+  otherDescriptionHint: string;
+  recordingExpenseBtn: string;
+  // Stage 09: Owner-Controlled Financial Corrections
+  cancelInvoiceBtn: string;
+  cancelInvoiceTitle: string;
+  createReplacementInvoiceBtn: string;
+  replacementForInvoiceBanner: string;
+  replacedFromLabel: string;
+  replacedByLabel: string;
+  refundLiabilityBanner: string;
+  creditNotesSectionTitle: string;
+  adjustPaymentBtn: string;
+  paymentAdjustmentTitle: string;
+  entryReversalOption: string;
+  cashRefundOption: string;
+  correctionPreviewTitle: string;
+  originalReferenceLabel: string;
+  originalAmountLabel: string;
+  correctionTypeLabel: string;
+  proposedAdjustmentLabel: string;
+  resultingBalanceLabel: string;
+  correctionReasonLabel: string;
+  correctExpenseBtn: string;
+  expenseCorrectionTitle: string;
+  expenseReversalOption: string;
+  expenseCashRecoveryOption: string;
+  recordReplacementExpenseToggle: string;
+  expenseHistoryBtn: string;
+  expenseCorrectionHistoryTitle: string;
+  adjustAdvanceBtn: string;
+  voidAdvanceBtn: string;
+  advanceCorrectionTitle: string;
+  advanceHistoryBtn: string;
+  advanceCorrectionHistoryTitle: string;
+  settledInPayrollBadge: string;
+  effectiveAmountLabel: string;
+  voidedBadge: string;
+  // Stage 10: Operational Corrections & Employee/Machine History
+  correctApprovedRecordBtn: string;
+  operationalCorrectionTitle: string;
+  voidRecordOption: string;
+  replaceRecordOption: string;
+  supersededBadge: string;
+  workerHistoryTitle: string;
+  editWorkerTitle: string;
+  machineActivityTitle: string;
+  editMachineTitle: string;
+  searchDirectoryPlaceholder: string;
+  // Stage 11: Owner Cashier Administration
+  cashierAdminTitle: string;
+  cashierAdminSubtitle: string;
+  createCashierBtn: string;
+  editCashierBtn: string;
+  resetPasswordBtn: string;
+  deactivateCashierBtn: string;
+  reactivateCashierBtn: string;
+  accountHistoryBtn: string;
+  // Stage 14C: PWA Installability
+  installAppBtn: string;
+  installAppTitle: string;
+  installAppSubtitle: string;
+  installAppPromptBtn: string;
+  installAppCloseBtn: string;
+  installAppChromeEdge: string;
+  installAppAndroid: string;
+  installAppIos: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -267,6 +406,7 @@ export const translations: Record<Language, Translations> = {
     navCashierDashboard: "Cashier Dashboard",
     navNewInvoice: "New Invoice",
     navInvoiceHistory: "Invoice History",
+    navOutstandingCollections: "Outstanding & Collections",
     navCustomers: "Customers",
     navDailyOperations: "Daily Operations",
     navOwnerDashboard: "Owner Dashboard",
@@ -312,13 +452,16 @@ export const translations: Record<Language, Translations> = {
     sellingPriceCategorySubtitle: "Select Tractor or Tipper price tier for this invoice. Independent of delivery transport.",
     vehicleCategoryTractor: "Tractor (ට්‍රැක්ටර්)",
     vehicleCategoryTipper: "Tipper (ටිපර්)",
+    vehicleCategoryMixed: "Mixed (Tractor & Tipper)",
     unconfiguredPriceAlert: "Pricing is unconfigured for the selected vehicle category. Invoice submission is blocked.",
     stepMaterials: "Material Details",
-    stepMaterialsSubtitle: "Enter quantities in cubic feet (ft³) using vehicle-specific catalogue prices",
+    stepMaterialsSubtitle: "Select a vehicle category per item and enter quantities (ft³ for variable materials, Load for fixed per-load materials)",
     serverLockedPrices: "Server-Locked Unit Prices",
     materialCol: "Material",
-    quantityCol: "Quantity (ft³)",
-    unitPriceCol: "Unit Price (Rs. / ft³)",
+    vehicleCol: "Vehicle",
+    quantityCol: "Quantity",
+    unitPriceCol: "Selling Price",
+    loadUnitLabel: "Load",
     lineTotalCol: "Line Total",
     removeCol: "Remove",
     selectMaterialPlaceholder: "Select material...",
@@ -423,6 +566,140 @@ export const translations: Record<Language, Translations> = {
     addNewRowBtn: "+ Add Row",
     noOperationsRecords: "No operational records found for the selected dates.",
     returnReasonLabel: "Return Reason",
+
+    // Stage 06A: Payment Receipts & Customer Statements
+    viewPrintReceiptBtn: "View / Print Receipt",
+    paymentReceiptTitle: "Official Cash Payment Receipt",
+    printReceiptBtn: "Print Receipt",
+    accountStatementBtn: "Account Statement",
+    customerStatementTitle: "Customer Account Statement",
+    printStatementBtn: "Print Statement",
+
+    // Stage 07B.2: Multi-Invoice Collections, Payment Intents & Combined Receipts
+    collectCustomerPaymentBtn: "Collect Customer Payment",
+    manualAllocationLabel: "Manual Allocation",
+    fifoAllocationLabel: "Oldest Invoice First (FIFO)",
+    paymentAmountLabel: "Payment Amount (LKR)",
+    cashTenderedLabel: "Cash Tendered (LKR)",
+    changeReturnedLabel: "Change Returned",
+    totalAllocatedLabel: "Total Allocated",
+    remainingUnallocatedLabel: "Remaining Unallocated",
+    reviewPaymentBtn: "Review Payment",
+    confirmAndSubmitPaymentBtn: "Confirm & Submit Payment",
+    pendingPaymentRecoveryTitle: "Pending Payment Recovery",
+    checkPaymentStatusBtn: "Check Payment Status",
+    requiresOwnerReviewBadge: "Requires Owner Review",
+    combinedCollectionReceiptTitle: "Combined Cash Collection Receipt",
+    stalePreviewWarning: "Invoice balances changed before confirmation. Refresh and reconfirm allocations.",
+    unresolvedPaymentNotice: "The previous payment attempt has not yet been confirmed. Check its status before recording another payment.",
+    cancellationReasonLabel: "Cancellation Reason",
+    cancelDraftIntentBtn: "Cancel Draft",
+    ownerCancelReadyBtn: "Owner Cancel (READY)",
+    supersedeReconfirmBtn: "Refresh & Reconfirm (Supersede)",
+    pendingInvoiceRecoveryTitle: "Pending Invoice Recovery",
+    unresolvedInvoiceNotice: "Unresolved invoice drafts or READY submissions found on the server. Check status or resume before creating a new invoice.",
+    recentCommittedInvoicesTitle: "Recently Committed Invoices",
+    checkInvoiceStatusBtn: "Check Invoice Status",
+    resumeDraftInvoiceBtn: "Resume Draft",
+    viewPrintInvoiceBtn: "View / Print Invoice",
+    noUnresolvedInvoices: "No unresolved invoice intents found.",
+    expiredDraftNotice: "Expired (24h)",
+    readyInvoiceConfirmTitle: "Confirm Immutable READY Invoice",
+    confirmAndIssueInvoiceBtn: "Confirm & Issue Invoice",
+    cashNotCollectedOption: "Cash Not Collected",
+    cashReturnedToCustomerOption: "Cash Returned to Customer",
+    statusDraftLabel: "Draft",
+    statusReadyLabel: "Awaiting Confirmation (READY)",
+    statusCheckingLabel: "Checking payment status...",
+    statusCommittedLabel: "Payment Completed",
+    statusCancelledLabel: "Cancelled",
+    expenseManagementTitle: "Expense Management",
+    expCatSalaryPayments: "Salary Payments",
+    expCatSalaryAdvances: "Salary Advances",
+    expCatFuel: "Fuel Expenses",
+    expCatDriverTips: "Driver Tips",
+    expCatElectricity: "Electricity Bills",
+    expCatWater: "Water Bills",
+    expCatTea: "Tea Expenses",
+    expCatLunch: "Lunch Expenses",
+    expCatOther: "Other Expenses",
+    expenseSearchPlaceholder: "Search expense no., description, or recorder...",
+    allCategoriesOption: "All Categories",
+    filterDateFromLabel: "From Date",
+    filterDateToLabel: "To Date",
+    clearFiltersBtn: "Clear Filters",
+    expenseTotalLabel: "Filtered Total",
+    expenseCountLabel: "Entries",
+    noExpensesFound: "No expense records match the selected filters.",
+    salaryGuidanceBanner: "Salary Payments and Salary Advances must be recorded via the authoritative Payroll or Advances tab so employee balances and approvals stay accurate.",
+    goToSalaryPaymentsBtn: "Go to Salary Payments",
+    goToSalaryAdvancesBtn: "Go to Salary Advances",
+    otherDescriptionHint: "Required: enter a clear description (min 5 characters)",
+    recordingExpenseBtn: "Recording...",
+    // Stage 09: Owner-Controlled Financial Corrections
+    cancelInvoiceBtn: "Cancel Invoice",
+    cancelInvoiceTitle: "Owner Invoice Cancellation",
+    createReplacementInvoiceBtn: "Create Linked Replacement Invoice",
+    replacementForInvoiceBanner: "Linked Replacement Invoice for Cancelled Invoice",
+    replacedFromLabel: "Replaces Cancelled Invoice",
+    replacedByLabel: "Replaced By New Invoice",
+    refundLiabilityBanner: "Pending Customer Refund Liability",
+    creditNotesSectionTitle: "Credit Notes & Cancellation History",
+    adjustPaymentBtn: "Reverse Entry / Refund",
+    paymentAdjustmentTitle: "Owner Payment Correction / Cash Refund",
+    entryReversalOption: "ENTRY_REVERSAL — Bookkeeping Error Reversal (No cash returned)",
+    cashRefundOption: "CASH_REFUND — Physical Cash Refund Returned to Customer",
+    correctionPreviewTitle: "Financial Impact Preview",
+    originalReferenceLabel: "Original Reference",
+    originalAmountLabel: "Original Amount",
+    correctionTypeLabel: "Correction Type",
+    proposedAdjustmentLabel: "Proposed Correction",
+    resultingBalanceLabel: "Resulting Balance / Effective",
+    correctionReasonLabel: "Audit Correction Reason (Min 10 characters)",
+    correctExpenseBtn: "Correct / Reverse",
+    expenseCorrectionTitle: "Owner Operational Expense Correction",
+    expenseReversalOption: "ENTRY_REVERSAL — Bookkeeping Entry Error Reversal",
+    expenseCashRecoveryOption: "CASH_RECOVERY — Actual Cash Recovery / Vendor Return",
+    recordReplacementExpenseToggle: "Also record a linked replacement expense",
+    expenseHistoryBtn: "Adjustments",
+    expenseCorrectionHistoryTitle: "Operational Expense Adjustment History",
+    adjustAdvanceBtn: "Correct Amount",
+    voidAdvanceBtn: "Void Advance",
+    advanceCorrectionTitle: "Owner Salary Advance Correction",
+    advanceHistoryBtn: "History",
+    advanceCorrectionHistoryTitle: "Worker Advance Adjustment History",
+    settledInPayrollBadge: "Settled in Approved Payroll",
+    effectiveAmountLabel: "Effective",
+    voidedBadge: "VOIDED",
+    // Stage 10: Operational Corrections & Employee/Machine History
+    correctApprovedRecordBtn: "Correct / Void",
+    operationalCorrectionTitle: "Owner Approved Record Correction",
+    voidRecordOption: "VOID — Mark approved record invalid (no replacement)",
+    replaceRecordOption: "REPLACEMENT — Void and issue corrected approved entry",
+    supersededBadge: "Superseded",
+    workerHistoryTitle: "Employee Operational & Payroll History",
+    editWorkerTitle: "Edit Employee Profile",
+    machineActivityTitle: "Machine Activity & Usage History",
+    editMachineTitle: "Edit Machine Details",
+    searchDirectoryPlaceholder: "Search by code, name, or type...",
+    // Stage 11: Owner Cashier Administration
+    cashierAdminTitle: "Cashier Account Administration",
+    cashierAdminSubtitle: "Create, update, activate/deactivate cashier accounts and reset cashier passwords.",
+    createCashierBtn: "Create Cashier",
+    editCashierBtn: "Edit Profile",
+    resetPasswordBtn: "Reset Password",
+    deactivateCashierBtn: "Deactivate",
+    reactivateCashierBtn: "Reactivate",
+    accountHistoryBtn: "Activity",
+    // Stage 14C: PWA Installability
+    installAppBtn: "Install App",
+    installAppTitle: "Install NPR Metal Crusher App",
+    installAppSubtitle: "Install as a standalone desktop or mobile app. All billing and financial transactions remain online.",
+    installAppPromptBtn: "Install Now",
+    installAppCloseBtn: "Close",
+    installAppChromeEdge: "Windows Chrome / Edge: Click the Install icon in the address bar (or Menu -> Apps / Cast, save, and share -> Install NPR Metal Crusher).",
+    installAppAndroid: "Android Chrome: Tap the browser menu (⋮) and choose Add to Home screen or Install app.",
+    installAppIos: "iPhone / iPad Safari: Tap the Share button and choose Add to Home Screen.",
   },
 
   si: {
@@ -479,6 +756,7 @@ export const translations: Record<Language, Translations> = {
     navCashierDashboard: "ප්‍රධාන පුවරුව",
     navNewInvoice: "නව බිල්පත",
     navInvoiceHistory: "බිල්පත් ඉතිහාසය",
+    navOutstandingCollections: "හිඟ බිල්පත් සහ එකතු කිරීම්",
     navCustomers: "පාරිභෝගිකයින්",
     navDailyOperations: "දෛනික මෙහෙයුම්",
     navOwnerDashboard: "හිමිකරු පුවරුව",
@@ -524,13 +802,16 @@ export const translations: Record<Language, Translations> = {
     sellingPriceCategorySubtitle: "මෙම බිල්පත සඳහා ට්‍රැක්ටර් හෝ ටිපර් මිල කාණ්ඩය තෝරන්න (ප්‍රවාහන සේවාවට අදාළ නොවේ)",
     vehicleCategoryTractor: "ට්‍රැක්ටර් (Tractor)",
     vehicleCategoryTipper: "ටිපර් (Tipper)",
+    vehicleCategoryMixed: "මිශ්‍ර (ට්‍රැක්ටර් සහ ටිපර්)",
     unconfiguredPriceAlert: "තෝරාගත් වාහන කාණ්ඩය සඳහා මිල ගණන් තවම සකසා නොමැත. බිල්පත නිකුත් කළ නොහැක.",
     stepMaterials: "2. විකුණුම් ද්‍රව්‍ය තෝරාගැනීම",
-    stepMaterialsSubtitle: "වාහන කාණ්ඩය අනුව නියමිත මිල ගණන් මත ඝන අඩි (ft³) ප්‍රමාණය ඇතුළත් කරන්න",
+    stepMaterialsSubtitle: "එක් එක් ද්‍රව්‍ය පේළිය සඳහා වාහන කාණ්ඩය තෝරා ප්‍රමාණය (ft³ හෝ ලෝඩ්) ඇතුළත් කරන්න",
     serverLockedPrices: "පද්ධතියේ ස්ථිර මිල ගණන්",
     materialCol: "ද්‍රව්‍යය",
-    quantityCol: "ප්‍රමාණය (ft³)",
-    unitPriceCol: "ඒකක මිල (රු. / ft³)",
+    vehicleCol: "වාහනය",
+    quantityCol: "ප්‍රමාණය",
+    unitPriceCol: "විකුණුම් මිල",
+    loadUnitLabel: "ලෝඩ්",
     lineTotalCol: "පේළියේ එකතුව",
     removeCol: "ඉවත් කරන්න",
     selectMaterialPlaceholder: "ද්‍රව්‍යය තෝරන්න...",
@@ -635,5 +916,139 @@ export const translations: Record<Language, Translations> = {
     addNewRowBtn: "+ නව පේළියක් එක් කරන්න",
     noOperationsRecords: "තෝරාගත් දින පරාසය තුළ දෛනික වාර්තා හමු නොවීය.",
     returnReasonLabel: "ආපසු එවීමට හේතුව",
+
+    // Stage 06A: Payment Receipts & Customer Statements
+    viewPrintReceiptBtn: "රිසිට්පත බලන්න / මුද්‍රණය",
+    paymentReceiptTitle: "නිල මුදල් ගෙවීම් රිසිට්පත",
+    printReceiptBtn: "රිසිට්පත මුද්‍රණය කරන්න",
+    accountStatementBtn: "ගිණුම් ප්‍රකාශනය",
+    customerStatementTitle: "පාරිභෝගික ගිණුම් ප්‍රකාශනය",
+    printStatementBtn: "ප්‍රකාශනය මුද්‍රණය කරන්න",
+
+    // Stage 07B.2: Multi-Invoice Collections, Payment Intents & Combined Receipts
+    collectCustomerPaymentBtn: "පාරිභෝගික ගෙවීමක් ලබාගන්න",
+    manualAllocationLabel: "අතින් වෙන් කිරීම (Manual)",
+    fifoAllocationLabel: "පැරණිම බිල්පත පළමුව (FIFO)",
+    paymentAmountLabel: "ගෙවීම් මුදල (LKR)",
+    cashTenderedLabel: "ලැබුණු මුදල (LKR)",
+    changeReturnedLabel: "ඉතිරි මුදල",
+    totalAllocatedLabel: "මුළු වෙන් කළ මුදල",
+    remainingUnallocatedLabel: "වෙන් නොකළ ඉතිරිය",
+    reviewPaymentBtn: "ගෙවීම සමාලෝචනය කරන්න",
+    confirmAndSubmitPaymentBtn: "තහවුරු කර ගෙවීම යවන්න",
+    pendingPaymentRecoveryTitle: "අවසන් නොකළ ගෙවීම් ප්‍රතිසාධනය",
+    checkPaymentStatusBtn: "ගෙවීම් තත්ත්වය පරීක්ෂා කරන්න",
+    requiresOwnerReviewBadge: "හිමිකරුගේ සමාලෝචනය අවශ්‍යයි",
+    combinedCollectionReceiptTitle: "ඒකාබද්ධ මුදල් එකතු කිරීමේ රිසිට්පත",
+    stalePreviewWarning: "තහවුරු කිරීමට පෙර බිල්පත් ශේෂයන් වෙනස් වී ඇත. නව ශේෂයන් සමඟ නැවත තහවුරු කරන්න.",
+    unresolvedPaymentNotice: "පෙර ගෙවීම් උත්සාහය තවමත් තහවුරු වී නොමැත. තවත් ගෙවීමක් සටහන් කිරීමට පෙර එහි තත්ත්වය පරීක්ෂා කරන්න.",
+    cancellationReasonLabel: "අවලංගු කිරීමට හේතුව",
+    cancelDraftIntentBtn: "කෙටුම්පත අවලංගු කරන්න",
+    ownerCancelReadyBtn: "හිමිකරු අවලංගු කිරීම (READY)",
+    supersedeReconfirmBtn: "නව ශේෂයන් සමඟ නැවත තහවුරු කරන්න",
+    pendingInvoiceRecoveryTitle: "අවසන් නොකළ බිල්පත් ප්‍රතිසාධනය",
+    unresolvedInvoiceNotice: "සේවාදායකයේ අවසන් නොකළ බිල්පත් කෙටුම්පත් හෝ READY ඉල්ලීම් ඇත. නව බිල්පතක් සෑදීමට පෙර තත්ත්වය පරීක්ෂා කරන්න.",
+    recentCommittedInvoicesTitle: "මෑතකදී සුරැකි බිල්පත්",
+    checkInvoiceStatusBtn: "බිල්පත් තත්ත්වය පරීක්ෂා කරන්න",
+    resumeDraftInvoiceBtn: "කෙටුම්පත නැවත අරඹන්න",
+    viewPrintInvoiceBtn: "බිල්පත බලන්න / මුද්‍රණය",
+    noUnresolvedInvoices: "අවසන් නොකළ බිල්පත් නොමැත.",
+    expiredDraftNotice: "කල් ඉකුත් වී ඇත (පැය 24)",
+    readyInvoiceConfirmTitle: "වෙනස් කළ නොහැකි READY බිල්පත තහවුරු කරන්න",
+    confirmAndIssueInvoiceBtn: "තහවුරු කර බිල්පත නිකුත් කරන්න",
+    cashNotCollectedOption: "මුදල් ලබා ගෙන නොමැත",
+    cashReturnedToCustomerOption: "මුදල් පාරිභෝගිකයාට ආපසු දී ඇත",
+    statusDraftLabel: "කෙටුම්පත",
+    statusReadyLabel: "තහවුරු කිරීම සඳහා රැඳී සිටී (READY)",
+    statusCheckingLabel: "ගෙවීම් තත්ත්වය පරීක්ෂා කරමින්...",
+    statusCommittedLabel: "ගෙවීම සම්පූර්ණයි",
+    statusCancelledLabel: "අවලංගු කරන ලදී",
+    expenseManagementTitle: "වියදම් කළමනාකරණය",
+    expCatSalaryPayments: "වැටුප් ගෙවීම්",
+    expCatSalaryAdvances: "වැටුප් අත්තිකාරම්",
+    expCatFuel: "ඉන්ධන වියදම්",
+    expCatDriverTips: "රියදුරු දීමනා",
+    expCatElectricity: "විදුලි බිල්පත්",
+    expCatWater: "ජල බිල්පත්",
+    expCatTea: "තේ වියදම්",
+    expCatLunch: "දිවා ආහාර වියදම්",
+    expCatOther: "වෙනත් වියදම්",
+    expenseSearchPlaceholder: "වියදම් අංකය, විස්තරය හෝ සටහන් කළ අය සොයන්න...",
+    allCategoriesOption: "සියලුම කාණ්ඩ",
+    filterDateFromLabel: "ආරම්භක දිනය",
+    filterDateToLabel: "අවසන් දිනය",
+    clearFiltersBtn: "පෙරහන් ඉවත් කරන්න",
+    expenseTotalLabel: "මුළු වියදම",
+    expenseCountLabel: "සටහන්",
+    noExpensesFound: "තෝරාගත් පෙරහන් සඳහා වියදම් සටහන් හමු නොවීය.",
+    salaryGuidanceBanner: "සේවක ශේෂයන් සහ අනුමැතීන් නිවැරදිව පවත්වා ගැනීම සඳහා වැටුප් ගෙවීම් සහ අත්තිකාරම් අදාළ වැටුප් හෝ අත්තිකාරම් අංශය හරහා සටහන් කළ යුතුය.",
+    goToSalaryPaymentsBtn: "වැටුප් ගෙවීම් වෙත යන්න",
+    goToSalaryAdvancesBtn: "වැටුප් අත්තිකාරම් වෙත යන්න",
+    otherDescriptionHint: "අත්‍යවශ්‍යයි: පැහැදිලි විස්තරයක් ඇතුළත් කරන්න (අවම අකුරු 5)",
+    recordingExpenseBtn: "සුරකිමින්...",
+    // Stage 09: Owner-Controlled Financial Corrections
+    cancelInvoiceBtn: "බිල්පත අවලංගු කරන්න",
+    cancelInvoiceTitle: "හිමිකරු බිල්පත් අවලංගු කිරීම",
+    createReplacementInvoiceBtn: "සම්බන්ධිත ආදේශක බිල්පතක් සාදන්න",
+    replacementForInvoiceBanner: "අවලංගු කළ බිල්පත සඳහා සම්බන්ධිත ආදේශක බිල්පත",
+    replacedFromLabel: "ආදේශ කළ මුල් බිල්පත",
+    replacedByLabel: "නව ආදේශක බිල්පත",
+    refundLiabilityBanner: "පාරිභෝගිකයාට ආපසු ගෙවිය යුතු ශේෂය",
+    creditNotesSectionTitle: "ණය සටහන් (Credit Notes) සහ අවලංගු ඉතිහාසය",
+    adjustPaymentBtn: "නිවැරදි කරන්න / මුදල් ආපසු",
+    paymentAdjustmentTitle: "හිමිකරු ගෙවීම් නිවැරදි කිරීම / මුදල් ආපසු ගෙවීම",
+    entryReversalOption: "ENTRY_REVERSAL — සටහන් දෝෂ නිවැරදි කිරීම (මුදල් ආපසු දී නැත)",
+    cashRefundOption: "CASH_REFUND — පාරිභෝගිකයාට මුදල් ආපසු ගෙවීම",
+    correctionPreviewTitle: "මූල්‍ය බලපෑම් පෙරදසුන",
+    originalReferenceLabel: "මුල් යොමුව",
+    originalAmountLabel: "මුල් මුදල",
+    correctionTypeLabel: "සංශෝධන වර්ගය",
+    proposedAdjustmentLabel: "යෝජිත සංශෝධනය",
+    resultingBalanceLabel: "ප්‍රතිඵල ශේෂය",
+    correctionReasonLabel: "විගණන සංශෝධන හේතුව (අවම අකුරු 10)",
+    correctExpenseBtn: "නිවැරදි කරන්න / අවලංගු",
+    expenseCorrectionTitle: "හිමිකරු වියදම් සංශෝධනය",
+    expenseReversalOption: "ENTRY_REVERSAL — සටහන් දෝෂ නිවැරදි කිරීම",
+    expenseCashRecoveryOption: "CASH_RECOVERY — මුදල් ආපසු ලැබීම",
+    recordReplacementExpenseToggle: "සම්බන්ධිත ආදේශක වියදමක් ද ඇතුළත් කරන්න",
+    expenseHistoryBtn: "සංශෝධන",
+    expenseCorrectionHistoryTitle: "මෙහෙයුම් වියදම් සංශෝධන ඉතිහාසය",
+    adjustAdvanceBtn: "මුදල සංශෝධනය",
+    voidAdvanceBtn: "අත්තිකාරම් අවලංගු",
+    advanceCorrectionTitle: "හිමිකරු වැටුප් අත්තිකාරම් සංශෝධනය",
+    advanceHistoryBtn: "ඉතිහාසය",
+    advanceCorrectionHistoryTitle: "වැටුප් අත්තිකාරම් සංශෝධන ඉතිහාසය",
+    settledInPayrollBadge: "අනුමත වැටුපට ඇතුළත් කර ඇත",
+    effectiveAmountLabel: "වලංගු මුදල",
+    voidedBadge: "අවලංගුයි (VOIDED)",
+    // Stage 10: Operational Corrections & Employee/Machine History
+    correctApprovedRecordBtn: "නිවැරදි / අවලංගු කරන්න",
+    operationalCorrectionTitle: "හිමිකරු අනුමත වාර්තා සංශෝධනය",
+    voidRecordOption: "VOID — අනුමත වාර්තාව අවලංගු කරන්න (ආදේශකයක් නැත)",
+    replaceRecordOption: "REPLACEMENT — අවලංගු කර නිවැරදි නව වාර්තාවක් ඇතුළත් කරන්න",
+    supersededBadge: "ආදේශ කරන ලදී",
+    workerHistoryTitle: "සේවක මෙහෙයුම් සහ වැටුප් ඉතිහාසය",
+    editWorkerTitle: "සේවක විස්තර සංස්කරණය",
+    machineActivityTitle: "යන්ත්‍ර ක්‍රියාකාරීත්ව ඉතිහාසය",
+    editMachineTitle: "යන්ත්‍ර විස්තර සංස්කරණය",
+    searchDirectoryPlaceholder: "කේතය, නම හෝ වර්ගය අනුව සොයන්න...",
+    // Stage 11: Owner Cashier Administration
+    cashierAdminTitle: "අයකැමි ගිණුම් පරිපාලනය",
+    cashierAdminSubtitle: "අයකැමි ගිණුම් සෑදීම, යාවත්කාලීන කිරීම, සක්‍රිය/අක්‍රිය කිරීම සහ මුරපද නැවත සැකසීම.",
+    createCashierBtn: "නව අයකැමි ගිණුමක්",
+    editCashierBtn: "විස්තර සංස්කරණය",
+    resetPasswordBtn: "මුරපදය නැවත සකසන්න",
+    deactivateCashierBtn: "අක්‍රිය කරන්න",
+    reactivateCashierBtn: "සක්‍රිය කරන්න",
+    accountHistoryBtn: "ක්‍රියාකාරකම්",
+    // Stage 14C: PWA Installability
+    installAppBtn: "යෙදුම ස්ථාපනය",
+    installAppTitle: "NPR Metal Crusher යෙදුම ස්ථාපනය කරන්න",
+    installAppSubtitle: "වෙනම යෙදුමක් ලෙස ස්ථාපනය කරන්න. සියලුම බිල්පත් සහ මුදල් ගනුදෙනු සබැඳිව (online) පමණක් ක්‍රියාත්මක වේ.",
+    installAppPromptBtn: "දැන් ස්ථාපනය කරන්න",
+    installAppCloseBtn: "වසන්න",
+    installAppChromeEdge: "Windows Chrome / Edge: ලිපින තීරුවේ ඇති Install අයිකනය ක්ලික් කරන්න (හෝ Menu -> Apps -> Install NPR Metal Crusher).",
+    installAppAndroid: "Android Chrome: බ්‍රවුසර් මෙනුව (⋮) ඔබා Install app හෝ Add to Home screen තෝරන්න.",
+    installAppIos: "iPhone / iPad Safari: Share බොත්තම ඔබා Add to Home Screen තෝරන්න.",
   },
 };

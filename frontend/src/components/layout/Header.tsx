@@ -1,4 +1,5 @@
 import { Icon } from "../ui/Icon.tsx";
+import { InstallAppButton } from "../ui/InstallAppButton.tsx";
 import { useLanguage } from "../../i18n/LanguageContext.tsx";
 import type { Translations } from "../../i18n/translations.ts";
 import type { AppScreen, AuthUser } from "../../types/auth.ts";
@@ -14,6 +15,7 @@ const SCREEN_TITLE_KEYS: Record<AppScreen, keyof Translations> = {
   "cashier-dashboard": "navCashierDashboard",
   "new-invoice": "navNewInvoice",
   invoices: "navInvoiceHistory",
+  "outstanding-collections": "navOutstandingCollections",
   customers: "navCustomers",
   "invoice-detail": "invoiceDetailTitle",
   "material-prices": "navPriceManagement",
@@ -21,6 +23,7 @@ const SCREEN_TITLE_KEYS: Record<AppScreen, keyof Translations> = {
   approvals: "navApprovals",
   "workers-machines": "navWorkersMachines",
   payroll: "navPayroll",
+  "cashier-admin": "cashierAdminTitle",
 };
 
 function formatColomboDate(language: string): string {
@@ -49,7 +52,7 @@ export function Header({ user, onOpenMenu, currentScreen }: HeaderProps) {
       <button
         type="button"
         onClick={onOpenMenu}
-        className="mr-3 rounded-xl border border-slate-200 p-2.5 text-[#092547] lg:hidden"
+        className="mr-3 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 p-2.5 text-[#092547] lg:hidden"
         aria-label="Open menu"
       >
         <Icon name="menu" className="h-5 w-5" />
@@ -62,12 +65,15 @@ export function Header({ user, onOpenMenu, currentScreen }: HeaderProps) {
       </div>
 
       <div className="ml-auto flex items-center gap-3">
+        <InstallAppButton variant="header" />
         {/* Language Switcher Pill */}
         <button
           type="button"
           onClick={toggleLanguage}
+          aria-pressed={isSinhala}
+          aria-label={isSinhala ? "Switch language to English" : "Switch language to Sinhala"}
           title={isSinhala ? "Switch to English" : "සිංහල භාෂාවට මාරු වන්න"}
-          className="flex items-center gap-1.5 rounded-full border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#092547] shadow-sm transition hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#f58220]"
+          className="flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#092547] shadow-sm transition hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#f58220]"
         >
           <span className="text-[13px]">{isSinhala ? "🇱🇰 සිංහල" : "🇬🇧 English"}</span>
           <span className="text-[10px] text-slate-400">⇄ {isSinhala ? "EN" : "සිං"}</span>

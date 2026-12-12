@@ -2,6 +2,8 @@
 import type { InvoiceDetail } from "../../../types/billing.ts";
 import {
   formatColomboDateTime,
+  formatInvoiceVehicleHeaderLabel,
+  formatItemMaterialWithVehicle,
   formatLkr,
 } from "../../../utils/formatters.ts";
 
@@ -127,9 +129,7 @@ export function InvoicePrintA5({
               <p className="text-[10px] text-slate-700">
                 Rate / මිල කාණ්ඩය:{" "}
                 <strong>
-                  {invoice.vehicleCategory === "TRACTOR"
-                    ? "Tractor (ට්‍රැක්ටර්)"
-                    : "Tipper (ටිපර්)"}
+                  {formatInvoiceVehicleHeaderLabel(invoice.vehicleCategory)}
                 </strong>
               </p>
             )}
@@ -150,9 +150,13 @@ export function InvoicePrintA5({
 
               <th className="px-2 py-1.5 text-right font-bold">
                 Qty / ප්‍රමාණය (
-                {invoice.unitSnapshot ||
-                  invoice.items[0]?.unitSnapshot ||
-                  "m³"}
+                {invoice.unitSnapshot === "LOAD"
+                  ? "Load / ලෝඩ්"
+                  : invoice.unitSnapshot === "MIXED"
+                  ? "ft³ · Load"
+                  : invoice.unitSnapshot ||
+                    invoice.items[0]?.unitSnapshot ||
+                    "m³"}
                 )
               </th>
 
@@ -168,10 +172,11 @@ export function InvoicePrintA5({
 
           <tbody>
             {invoice.items.map((item, idx) => {
-              const itemUnit =
+              const rawUnit =
                 item.unitSnapshot ||
-                invoice.unitSnapshot ||
+                (invoice.unitSnapshot !== "MIXED" ? invoice.unitSnapshot : undefined) ||
                 "m³";
+              const itemUnit = rawUnit === "LOAD" ? "Load" : rawUnit;
 
               return (
                 <tr
@@ -183,7 +188,11 @@ export function InvoicePrintA5({
                   </td>
 
                   <td className="px-2 py-1.5 font-bold">
-                    {item.materialName}
+                    {formatItemMaterialWithVehicle(
+                      item.materialName,
+                      item.vehicleCategorySnapshot,
+                      invoice.vehicleCategory
+                    )}
                   </td>
 
                   <td className="px-2 py-1.5 text-right">
@@ -191,7 +200,7 @@ export function InvoicePrintA5({
                   </td>
 
                   <td className="px-2 py-1.5 text-right">
-                    {formatLkr(item.unitPrice)}
+                    {formatLkr(item.unitPrice)}/{itemUnit}
                   </td>
 
                   <td className="px-2 py-1.5 text-right font-bold">

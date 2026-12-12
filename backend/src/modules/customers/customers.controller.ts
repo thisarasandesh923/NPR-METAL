@@ -41,6 +41,15 @@ const updateCustomerSchema = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
 });
 
+const statementQuerySchema = z.object({
+  preset: z.string().trim().optional(),
+  date: z.string().trim().optional(),
+  dateFrom: z.string().trim().optional(),
+  dateTo: z.string().trim().optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+});
+
 function parsePositiveIntParam(raw: unknown, name: string): number {
   const str = Array.isArray(raw) ? raw[0] : typeof raw === "string" ? raw : undefined;
   const parsed = Number(str);
@@ -158,6 +167,22 @@ export class CustomersController {
     res.status(200).json({
       success: true,
       data: { customer },
+    });
+  };
+
+  statement = async (req: Request, res: Response): Promise<void> => {
+    const customerId = parsePositiveIntParam(req.params.id, "customer ID");
+    const parsed = statementQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new ValidationError("Invalid customer statement query parameters.");
+    }
+    const statement = await this.customersService.getCustomerStatement(
+      customerId,
+      parsed.data
+    );
+    res.status(200).json({
+      success: true,
+      data: { statement },
     });
   };
 }

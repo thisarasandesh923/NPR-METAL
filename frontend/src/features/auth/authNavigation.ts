@@ -11,6 +11,7 @@ const OWNER_ONLY_SCREENS = new Set<AppScreen>([
   "owner-dashboard",
   "approvals",
   "workers-machines",
+  "cashier-admin",
 ]);
 
 const CASHIER_ONLY_SCREENS = new Set<AppScreen>([
@@ -165,6 +166,11 @@ export function getNavItemsForRole(role: UserRole): RoleNavItem[] {
         screen: "workers-machines",
       },
       {
+        label: "Cashier Accounts",
+        icon: "customers",
+        screen: "cashier-admin",
+      },
+      {
         label: "Payroll & Expenses",
         icon: "payments",
         screen: "payroll",
@@ -178,6 +184,11 @@ export function getNavItemsForRole(role: UserRole): RoleNavItem[] {
         label: "Invoice History",
         icon: "history",
         screen: "invoices",
+      },
+      {
+        label: "Outstanding & Collections",
+        icon: "payments",
+        screen: "outstanding-collections",
       },
       {
         label: "New Invoice",
@@ -202,6 +213,11 @@ export function getNavItemsForRole(role: UserRole): RoleNavItem[] {
       label: "Invoice History",
       icon: "history",
       screen: "invoices",
+    },
+    {
+      label: "Outstanding & Collections",
+      icon: "payments",
+      screen: "outstanding-collections",
     },
     {
       label: "Customers",

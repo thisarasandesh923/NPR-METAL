@@ -1,4 +1,22 @@
 import type { Pool } from "pg";
+import {
+  fetchStage03FinancialReport,
+  type FinancialReportQueryOptions,
+  type FinancialReportSummaryV2,
+} from "./financial-report.repository.js";
+
+export type {
+  FinancialReportQueryOptions,
+  Stage03SalesMetrics,
+  Stage03ReceiptsMetrics,
+  Stage03HistoricalAsOfOutstanding,
+  Stage03OutstandingMetrics,
+  Stage03ExpensesMetrics,
+  Stage03CashFlowMetrics,
+  Stage03PayrollMetrics,
+  Stage03DailySummaryRow,
+  Stage03DailySummaryPage,
+} from "./financial-report.repository.js";
 
 export interface OwnerOverviewReport {
   businessDate: string;
@@ -11,36 +29,7 @@ export interface OwnerOverviewReport {
   totalIssuedInvoicesCount: number;
 }
 
-export interface FinancialReportSummary {
-  dateFrom: string;
-  dateTo: string;
-  billedSalesTotal: string;
-  issuedInvoiceCount: number;
-  cashCollectedTotal: string;
-  receiptCount: number;
-  outstandingReceivablesTotal: string;
-  openInvoicesCount: number;
-  recordedExpensesTotal: string;
-  payrollApprovedLiabilityTotal: string;
-  payrollCashPaidTotal: string;
-  dailySales: Array<{
-    businessDate: string;
-    invoiceCount: number;
-    billedTotal: string;
-    cashCollectedTotal: string;
-  }>;
-  cashierCollections: Array<{
-    userId: string;
-    fullName: string;
-    receiptCount: number;
-    physicalCashMovement: string;
-  }>;
-  expensesBreakdown: Array<{
-    category: string;
-    totalAmount: string;
-    entryCount: number;
-  }>;
-}
+export type FinancialReportSummary = FinancialReportSummaryV2;
 
 export interface OperationsReportSummary {
   dateFrom: string;
@@ -158,181 +147,30 @@ export async function fetchOwnerOverviewReport(
 
 export async function fetchFinancialReport(
   pool: Pool,
-  dateFrom: string,
-  dateTo: string
+  dateFrom: string | null,
+  dateTo: string | null,
+  options?: FinancialReportQueryOptions
 ): Promise<FinancialReportSummary> {
-  const [
-    totalsRes,
-    cashTotalsRes,
-    outstandingRes,
-    expensesTotalRes,
-    payrollLiabilityRes,
-    payrollPaidRes,
-    dailySalesRes,
-    cashiersRes,
-    expensesBreakdownRes,
-  ] = await Promise.all([
-    pool.query<{ billed_total: string; inv_count: number }>(
-      `SELECT
-         COALESCE(SUM(effective_grand_total), 0.00)::NUMERIC(12, 2)::text AS billed_total,
-         COUNT(*)::int AS inv_count
-       FROM public.invoice_ledger_view
-       WHERE invoice_status = 'ISSUED'
-         AND business_date BETWEEN $1::date AND $2::date`,
-      [dateFrom, dateTo]
-    ),
-    pool.query<{ cash_total: string; receipt_count: number }>(
-      `SELECT
-         COALESCE(SUM(net_effective_cash), 0.00)::NUMERIC(12, 2)::text AS cash_total,
-         COALESCE(SUM(receipt_count), 0)::int AS receipt_count
-       FROM public.daily_cash_reconciliation_view
-       WHERE business_date BETWEEN $1::date AND $2::date`,
-      [dateFrom, dateTo]
-    ),
-    pool.query<{ outstanding: string; open_count: number }>(
-      `SELECT
-         COALESCE(SUM(balance_due), 0.00)::NUMERIC(12, 2)::text AS outstanding,
-         COUNT(*)::int AS open_count
-       FROM public.invoice_ledger_view
-       WHERE invoice_status = 'ISSUED' AND balance_due > 0.00`
-    ),
-    pool.query<{ exp_total: string }>(
-      `SELECT COALESCE(SUM(amount), 0.00)::NUMERIC(12, 2)::text AS exp_total
-       FROM public.operational_expenses
-       WHERE expense_date BETWEEN $1::date AND $2::date`,
-      [dateFrom, dateTo]
-    ),
-    pool.query<{ liability_total: string }>(
-      `SELECT COALESCE(SUM(pe.net_payable), 0.00)::NUMERIC(12, 2)::text AS liability_total
-       FROM public.payroll_entries pe
-       JOIN public.payroll_periods pp ON pp.id = pe.payroll_period_id
-       WHERE pe.status = 'APPROVED'
-         AND pp.end_date BETWEEN $1::date AND $2::date`,
-      [dateFrom, dateTo]
-    ),
-    pool.query<{ salary_paid: string }>(
-      `SELECT COALESCE(
-         SUM(
-           COALESCE(
-             (
-               SELECT spa.corrected_amount
-               FROM public.salary_payment_adjustments spa
-               WHERE spa.salary_payment_id = sp.id
-               ORDER BY spa.id DESC
-               LIMIT 1
-             ),
-             sp.amount
-           )
-         ),
-         0.00
-       )::NUMERIC(12, 2)::text AS salary_paid
-       FROM public.salary_payments sp
-       WHERE sp.payment_date BETWEEN $1::date AND $2::date`,
-      [dateFrom, dateTo]
-    ),
-    pool.query<{
-      business_date: string;
-      invoice_count: number;
-      billed_total: string;
-      cash_collected: string;
-    }>(
-      `WITH keys AS (
-         SELECT business_date FROM public.invoice_ledger_view
-         WHERE invoice_status = 'ISSUED' AND business_date BETWEEN $1::date AND $2::date
-         UNION
-         SELECT business_date FROM public.daily_cash_reconciliation_view
-         WHERE business_date BETWEEN $1::date AND $2::date
-       ),
-       inv_daily AS (
-         SELECT business_date, COUNT(*)::int AS invoice_count,
-                COALESCE(SUM(effective_grand_total), 0.00)::NUMERIC(12, 2) AS billed_total
-         FROM public.invoice_ledger_view
-         WHERE invoice_status = 'ISSUED' AND business_date BETWEEN $1::date AND $2::date
-         GROUP BY business_date
-       ),
-       cash_daily AS (
-         SELECT business_date, net_effective_cash
-         FROM public.daily_cash_reconciliation_view
-         WHERE business_date BETWEEN $1::date AND $2::date
-       )
-       SELECT
-         k.business_date::text AS business_date,
-         COALESCE(id.invoice_count, 0)::int AS invoice_count,
-         COALESCE(id.billed_total, 0.00)::NUMERIC(12, 2)::text AS billed_total,
-         COALESCE(cd.net_effective_cash, 0.00)::NUMERIC(12, 2)::text AS cash_collected
-       FROM keys k
-       LEFT JOIN inv_daily id ON id.business_date = k.business_date
-       LEFT JOIN cash_daily cd ON cd.business_date = k.business_date
-       ORDER BY k.business_date DESC`,
-      [dateFrom, dateTo]
-    ),
-    pool.query<{
-      user_id: string;
-      full_name: string;
-      receipt_count: number;
-      physical_cash: string;
-    }>(
-      `SELECT
-         user_id,
-         full_name,
-         COALESCE(SUM(receipt_count), 0)::int AS receipt_count,
-         COALESCE(SUM(physical_cash_movement), 0.00)::NUMERIC(12, 2)::text AS physical_cash
-       FROM public.cashier_shift_reconciliation_view
-       WHERE shift_date BETWEEN $1::date AND $2::date
-       GROUP BY user_id, full_name
-       ORDER BY LOWER(full_name) ASC`,
-      [dateFrom, dateTo]
-    ),
-    pool.query<{ category: string; total_amount: string; entry_count: number }>(
-      `SELECT
-         category,
-         COALESCE(SUM(amount), 0.00)::NUMERIC(12, 2)::text AS total_amount,
-         COUNT(*)::int AS entry_count
-       FROM public.operational_expenses
-       WHERE expense_date BETWEEN $1::date AND $2::date
-       GROUP BY category
-       ORDER BY SUM(amount) DESC`,
-      [dateFrom, dateTo]
-    ),
-  ]);
-
-  return {
-    dateFrom,
-    dateTo,
-    billedSalesTotal: totalsRes.rows[0].billed_total,
-    issuedInvoiceCount: totalsRes.rows[0].inv_count,
-    cashCollectedTotal: cashTotalsRes.rows[0].cash_total,
-    receiptCount: cashTotalsRes.rows[0].receipt_count,
-    outstandingReceivablesTotal: outstandingRes.rows[0].outstanding,
-    openInvoicesCount: outstandingRes.rows[0].open_count,
-    recordedExpensesTotal: expensesTotalRes.rows[0].exp_total,
-    payrollApprovedLiabilityTotal: payrollLiabilityRes.rows[0].liability_total,
-    payrollCashPaidTotal: payrollPaidRes.rows[0].salary_paid,
-    dailySales: dailySalesRes.rows.map((r) => ({
-      businessDate: r.business_date,
-      invoiceCount: r.invoice_count,
-      billedTotal: r.billed_total,
-      cashCollectedTotal: r.cash_collected,
-    })),
-    cashierCollections: cashiersRes.rows.map((r) => ({
-      userId: r.user_id,
-      fullName: r.full_name,
-      receiptCount: r.receipt_count,
-      physicalCashMovement: r.physical_cash,
-    })),
-    expensesBreakdown: expensesBreakdownRes.rows.map((r) => ({
-      category: r.category,
-      totalAmount: r.total_amount,
-      entryCount: r.entry_count,
-    })),
-  };
+  return fetchStage03FinancialReport(pool, dateFrom, dateTo, options);
 }
 
 export async function fetchOperationsReport(
-  pool: Pool,
+  poolArg: Pool,
   dateFrom: string,
   dateTo: string
 ): Promise<OperationsReportSummary> {
+  const hasConnect =
+    typeof (poolArg as unknown as { connect?: unknown }).connect === "function";
+  const client = hasConnect
+    ? await poolArg.connect()
+    : (poolArg as unknown as import("pg").PoolClient);
+  const pool = client;
+  try {
+    if (hasConnect) {
+      await client.query(
+        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+      );
+    }
   const [
     attAgg,
     machAgg,
@@ -470,6 +308,12 @@ export async function fetchOperationsReport(
       };
     }),
   };
+  } finally {
+    if (hasConnect) {
+      await client.query("ROLLBACK").catch(() => {});
+      client.release();
+    }
+  }
 }
 
 export async function fetchInvoicesExportRows(

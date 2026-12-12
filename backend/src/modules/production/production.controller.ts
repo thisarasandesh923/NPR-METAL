@@ -30,6 +30,13 @@ const reviewSchema = z.object({
   expectedVersion: z.number().int().positive(),
 });
 
+const correctProductionSchema = z.object({
+  correctionType: z.enum(["VOID", "REPLACEMENT"]),
+  reason: z.string().trim().min(10).max(500),
+  idempotencyKey: z.string().trim().min(16).max(64),
+  replacement: payloadSchema.optional(),
+});
+
 function parseIdParam(raw: string | string[] | undefined): number {
   const s = Array.isArray(raw) ? raw[0] : raw;
   const num = Number(s);
@@ -125,6 +132,21 @@ export class ProductionController {
       ipAddress,
     });
     res.status(200).json({ success: true, data: { productionLog: log } });
+  };
+
+  correct = async (req: Request, res: Response): Promise<void> => {
+    if (!req.auth) throw new UnauthorizedError();
+    const id = parseIdParam(req.params.id);
+    const parsed = correctProductionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid correction payload.");
+    }
+    const ipAddress = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 45);
+    const result = await this.productionService.correctApprovedLog(id, parsed.data, {
+      ownerUserId: req.auth.user.id,
+      ipAddress,
+    });
+    res.status(201).json({ success: true, data: result });
   };
 }
 

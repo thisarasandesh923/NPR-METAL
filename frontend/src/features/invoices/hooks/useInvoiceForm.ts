@@ -1,15 +1,34 @@
-import { useCallback, useEffect, useState } from "react";
-import { fetchMaterials, issueInvoiceRequest } from "../../../api/billing.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  cancelInvoiceIntent,
+  createOrRecoverInvoiceIntent,
+  fetchCustomerDetail,
+  fetchInvoiceDetail,
+  fetchInvoiceIntentById,
+  fetchMaterials,
+  fetchRecentCommittedInvoiceIntents,
+  fetchUnresolvedInvoiceIntents,
+  submitInvoiceIntent,
+  updateInvoiceIntent,
+} from "../../../api/billing.ts";
 import { ApiError } from "../../../api/client.ts";
+import { useAuth } from "../../../context/AuthContext.tsx";
 import type {
-  CreateInvoiceRequest,
+  CashReconciliationDecision,
   CustomerRecord,
   InvoiceDetail,
+  InvoiceIssuanceIntentDto,
   MaterialCatalogItem,
   VehicleCategory,
 } from "../../../types/billing.ts";
-import { calculateInvoiceTotals } from "../../../utils/invoiceCalculator.ts";
-import type { MaterialRow } from "../../../types/invoice.ts";
+import {
+  centsToNumber,
+  computeExactLineTotalCents,
+  determinePaymentStatus,
+  formatCentsAsDecimalStr,
+  parseExactDecimalScaled,
+} from "../../../utils/invoiceCalculator.ts";
+import type { InvoiceTotals } from "../../../types/invoice.ts";
 import type { CustomerDraft } from "../components/CustomerDetailsSection.tsx";
 import type { InvoiceLineDraft } from "../components/MaterialItemsSection.tsx";
 
@@ -25,16 +44,44 @@ export function getMaterialVehiclePrice(
   category: VehicleCategory
 ): string | null {
   if (!mat) return null;
+  if ((mat.pricingType ?? "VARIABLE") === "FIXED") {
+    return category === "TRACTOR"
+      ? (mat.tractorPricePerLoad ?? mat.vehiclePrices?.TRACTOR?.pricePerLoad ?? null)
+      : (mat.tipperPricePerLoad ?? mat.vehiclePrices?.TIPPER?.pricePerLoad ?? null);
+  }
   if (category === "TRACTOR") {
     return mat.tractorPricePerFt3 ?? mat.vehiclePrices?.TRACTOR?.pricePerFt3 ?? null;
   }
   return mat.tipperPricePerFt3 ?? mat.vehiclePrices?.TIPPER?.pricePerFt3 ?? null;
 }
 
-export function useInvoiceForm() {
+export function isFixedLoadMaterial(mat: MaterialCatalogItem | undefined): boolean {
+  return (mat?.pricingType ?? "VARIABLE") === "FIXED";
+}
+
+export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
+  const { user } = useAuth();
+  const isOwner = user?.role === "OWNER";
+  const replacesInvoiceId = options?.replacesInvoiceId;
+
   const [materials, setMaterials] = useState<MaterialCatalogItem[]>([]);
   const [materialsLoading, setMaterialsLoading] = useState(true);
   const [materialsError, setMaterialsError] = useState<string | null>(null);
+
+  const [unresolvedIntents, setUnresolvedIntents] = useState<InvoiceIssuanceIntentDto[]>([]);
+  const [recentCommittedIntents, setRecentCommittedIntents] = useState<InvoiceIssuanceIntentDto[]>([]);
+  const [discoveryLoading, setDiscoveryLoading] = useState(true);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+
+  const [activeIntent, setActiveIntent] = useState<InvoiceIssuanceIntentDto | null>(null);
+  const [inspectedReadyIntent, setInspectedReadyIntent] = useState<InvoiceIssuanceIntentDto | null>(null);
+  const [ownerReceiverChoice, setOwnerReceiverChoice] = useState<"UNKNOWN" | "ORIGINAL_CASHIER" | "OWNER_SELF">("UNKNOWN");
+  const [ownerRecoveryReason, setOwnerRecoveryReason] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelCashDecision, setCancelCashDecision] = useState<CashReconciliationDecision>("NOT_COLLECTED");
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [stalePriceDetected, setStalePriceDetected] = useState(false);
 
   const [selectedCustomer, setSelectedCustomer] =
     useState<CustomerRecord | null>(null);
@@ -44,16 +91,32 @@ export function useInvoiceForm() {
     location: "",
   });
 
-  const [vehicleCategory, setVehicleCategory] =
-    useState<VehicleCategory>("TRACTOR");
   const [items, setItems] = useState<InvoiceLineDraft[]>([]);
   const [withTransport, setWithTransport] = useState(false);
   const [transportFee, setTransportFee] = useState("0.00");
   const [cashReceived, setCashReceived] = useState("0.00");
   const [remarks, setRemarks] = useState("");
 
-  const [idempotencyKey, setIdempotencyKey] = useState(() => generateUuid());
+  const ACTIVE_INTENT_STORAGE_KEY = "npr.activeInvoiceClientIntentKey";
+  const [idempotencyKey, setIdempotencyKey] = useState(() => {
+    try {
+      const saved = window.sessionStorage.getItem(ACTIVE_INTENT_STORAGE_KEY);
+      if (saved && saved.trim().length >= 16) {
+        return saved.trim();
+      }
+    } catch {
+      // Ignore storage access errors in non-browser/restricted contexts
+    }
+    const fresh = generateUuid();
+    try {
+      window.sessionStorage.setItem(ACTIVE_INTENT_STORAGE_KEY, fresh);
+    } catch {
+      // Ignore
+    }
+    return fresh;
+  });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const actionInFlightRef = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [persistedInvoice, setPersistedInvoice] =
     useState<InvoiceDetail | null>(null);
@@ -65,10 +128,18 @@ export function useInvoiceForm() {
       const list = await fetchMaterials();
       setMaterials(list);
       if (list.length > 0) {
+        const defaultQty = isFixedLoadMaterial(list[0]) ? "1.00" : "1.000";
         setItems((prev) =>
           prev.length > 0
             ? prev
-            : [{ rowKey: 1, materialId: list[0].id, quantity: "1.000" }]
+            : [
+                {
+                  rowKey: 1,
+                  materialId: list[0].id,
+                  vehicleCategory: "TRACTOR",
+                  quantity: defaultQty,
+                },
+              ]
         );
       }
     } catch (err) {
@@ -82,12 +153,44 @@ export function useInvoiceForm() {
     }
   }, []);
 
+  const loadDiscovery = useCallback(async () => {
+    setDiscoveryLoading(true);
+    setDiscoveryError(null);
+    try {
+      const [unresolved, recent] = await Promise.all([
+        fetchUnresolvedInvoiceIntents(),
+        fetchRecentCommittedInvoiceIntents(),
+      ]);
+      setUnresolvedIntents(Array.isArray(unresolved) ? unresolved : []);
+      setRecentCommittedIntents(Array.isArray(recent) ? recent : []);
+    } catch (err) {
+      setDiscoveryError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to check unresolved or recent invoices. Please retry before creating a new invoice."
+      );
+    } finally {
+      setDiscoveryLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadMaterials();
-  }, [loadMaterials]);
+    void loadDiscovery();
+  }, [loadMaterials, loadDiscovery]);
 
   const invalidateIdempotency = () => {
-    setIdempotencyKey(generateUuid());
+    if (activeIntent && activeIntent.status === "DRAFT") {
+      setSubmitError(null);
+      return;
+    }
+    const fresh = generateUuid();
+    setIdempotencyKey(fresh);
+    try {
+      window.sessionStorage.setItem("npr.activeInvoiceClientIntentKey", fresh);
+    } catch {
+      // Ignore
+    }
     setSubmitError(null);
   };
 
@@ -101,16 +204,38 @@ export function useInvoiceForm() {
     invalidateIdempotency();
   };
 
-  const handleSelectVehicleCategory = (cat: VehicleCategory) => {
-    setVehicleCategory(cat);
+  const updateVehicleCategory = (
+    rowKey: number,
+    nextVehicleCategory: VehicleCategory
+  ) => {
+    setItems((curr) =>
+      curr.map((item) =>
+        item.rowKey === rowKey
+          ? { ...item, vehicleCategory: nextVehicleCategory }
+          : item
+      )
+    );
     invalidateIdempotency();
   };
 
   const updateMaterial = (rowKey: number, materialId: number) => {
+    const nextMat = materials.find((m) => m.id === materialId);
+    const nextIsLoad = isFixedLoadMaterial(nextMat);
     setItems((curr) =>
-      curr.map((item) =>
-        item.rowKey === rowKey ? { ...item, materialId } : item
-      )
+      curr.map((item) => {
+        if (item.rowKey !== rowKey) return item;
+        const trimmed = item.quantity.trim();
+        let nextQty = item.quantity;
+        if (nextIsLoad) {
+          const validLoad = parseExactDecimalScaled(trimmed, 2);
+          if (trimmed === "1.000" || validLoad === null || validLoad < 1n || validLoad > 10_000n) {
+            nextQty = "1.00";
+          }
+        } else if (trimmed === "1.00") {
+          nextQty = "1.000";
+        }
+        return { ...item, materialId, quantity: nextQty };
+      })
     );
     invalidateIdempotency();
   };
@@ -128,12 +253,14 @@ export function useInvoiceForm() {
     if (materials.length === 0) {
       return;
     }
+    const defaultQty = isFixedLoadMaterial(materials[0]) ? "1.00" : "1.000";
     setItems((curr) => [
       ...curr,
       {
         rowKey: Date.now() + Math.floor(Math.random() * 1000),
         materialId: materials[0].id,
-        quantity: "1.000",
+        vehicleCategory: "TRACTOR",
+        quantity: defaultQty,
       },
     ]);
     invalidateIdempotency();
@@ -168,31 +295,41 @@ export function useInvoiceForm() {
   };
 
   const materialsById = new Map(materials.map((m) => [m.id, m]));
-  const previewRows: MaterialRow[] = items.map((line) => {
+  const subtotalCents = items.reduce((sum, line) => {
     const mat = materialsById.get(line.materialId);
-    const unitPriceStr = getMaterialVehiclePrice(mat, vehicleCategory);
-    const unitPriceNum =
-      unitPriceStr !== null && unitPriceStr !== undefined && unitPriceStr.trim() !== ""
-        ? Number(unitPriceStr)
-        : 0;
-    return {
-      id: line.rowKey,
-      material: (mat?.name as MaterialRow["material"]) ?? '3/4"',
-      quantity: Number(line.quantity) || 0,
-      price: Number.isFinite(unitPriceNum) && unitPriceNum > 0 ? unitPriceNum : 0,
-    };
-  });
+    const unitPriceStr = getMaterialVehiclePrice(mat, line.vehicleCategory);
+    const scale: 2 | 3 = isFixedLoadMaterial(mat) ? 2 : 3;
+    return sum + computeExactLineTotalCents(line.quantity, unitPriceStr, scale);
+  }, 0n);
 
-  const totals = calculateInvoiceTotals(
-    previewRows,
-    withTransport,
-    withTransport ? Number(transportFee) || 0 : 0,
-    Number(cashReceived) || 0
-  );
+  const transportFeeCents = withTransport
+    ? (parseExactDecimalScaled(transportFee, 2) ?? 0n)
+    : 0n;
+  const grandTotalCents = subtotalCents + (transportFeeCents > 0n ? transportFeeCents : 0n);
+  const cashReceivedCents = parseExactDecimalScaled(cashReceived.trim() || "0", 2) ?? 0n;
+  const safeCashCents = cashReceivedCents > 0n ? cashReceivedCents : 0n;
+  const isOverpayment = safeCashCents > grandTotalCents;
+  const overpaymentCents = isOverpayment ? safeCashCents - grandTotalCents : 0n;
+  const paidCents = safeCashCents < grandTotalCents ? safeCashCents : grandTotalCents;
+  const balanceCents = grandTotalCents > paidCents ? grandTotalCents - paidCents : 0n;
 
-  const unconfiguredItem = items.find((line) => {
+  const totals: InvoiceTotals = {
+    subtotal: centsToNumber(subtotalCents),
+    grandTotal: centsToNumber(grandTotalCents),
+    paidAmount: centsToNumber(paidCents),
+    balance: centsToNumber(balanceCents),
+    paymentStatus: determinePaymentStatus(
+      centsToNumber(paidCents),
+      centsToNumber(balanceCents),
+      isOverpayment
+    ),
+    isOverpayment,
+    overpaymentAmount: centsToNumber(overpaymentCents),
+  };
+
+  const unconfiguredItemIndex = items.findIndex((line) => {
     const mat = materialsById.get(line.materialId);
-    const priceStr = getMaterialVehiclePrice(mat, vehicleCategory);
+    const priceStr = getMaterialVehiclePrice(mat, line.vehicleCategory);
     return (
       priceStr === null ||
       priceStr === undefined ||
@@ -201,13 +338,16 @@ export function useInvoiceForm() {
       Number(priceStr) <= 0
     );
   });
+  const unconfiguredItem =
+    unconfiguredItemIndex >= 0 ? items[unconfiguredItemIndex] : undefined;
 
   const unconfiguredMaterial = unconfiguredItem
     ? materialsById.get(unconfiguredItem.materialId)
     : null;
-  const unconfiguredWarning = unconfiguredMaterial
-    ? `Price for ${unconfiguredMaterial.name} is unconfigured for ${vehicleCategory}. Set price before issuing.`
-    : null;
+  const unconfiguredWarning =
+    unconfiguredItem && unconfiguredMaterial
+      ? `Price for Item #${unconfiguredItemIndex + 1} (${unconfiguredMaterial.name} — ${unconfiguredItem.vehicleCategory}) is unconfigured. Set price before issuing.`
+      : null;
 
   const validateBeforeSave = (): string | null => {
     if (materials.length === 0) {
@@ -228,13 +368,23 @@ export function useInvoiceForm() {
       return "At least one material item is required.";
     }
     for (let i = 0; i < items.length; i += 1) {
-      const q = items[i].quantity.trim();
-      if (!/^\d+(?:\.\d{1,3})?$/.test(q) || Number(q) <= 0) {
-        return `Item #${i + 1} quantity must be greater than 0 (max 3 decimals).`;
+      const line = items[i];
+      const mat = materialsById.get(line.materialId);
+      const q = line.quantity.trim();
+      if (isFixedLoadMaterial(mat)) {
+        const scaled = parseExactDecimalScaled(q, 2);
+        if (scaled === null || scaled < 1n || scaled > 10_000n) {
+          return `Item #${i + 1} (${mat?.name ?? "Fixed material"}) load quantity must be between 0.01 and 100.00 (max 2 decimal places).`;
+        }
+      } else {
+        const scaled = parseExactDecimalScaled(q, 3);
+        if (scaled === null || scaled <= 0n || scaled > 100_000_000n) {
+          return `Item #${i + 1} quantity must be greater than 0 (max 3 decimals).`;
+        }
       }
     }
     if (unconfiguredItem) {
-      return `Price for ${unconfiguredMaterial?.name ?? "Material"} is unconfigured for ${vehicleCategory}. Set price before issuing.`;
+      return `Price for Item #${unconfiguredItemIndex + 1} (${unconfiguredMaterial?.name ?? "Material"} — ${unconfiguredItem.vehicleCategory}) is unconfigured. Set price before issuing.`;
     }
     if (withTransport) {
       const tf = transportFee.trim();
@@ -271,7 +421,7 @@ export function useInvoiceForm() {
     setSubmitError(null);
 
     try {
-      const payload: CreateInvoiceRequest = {
+      const intentBasePayload = {
         ...(selectedCustomer
           ? { customerId: selectedCustomer.id }
           : {
@@ -281,31 +431,63 @@ export function useInvoiceForm() {
                 location: customerDraft.location.trim(),
               },
             }),
-        vehicleCategory,
-        items: items.map((line) => ({
-          materialId: line.materialId,
-          quantity: line.quantity.trim(),
-        })),
+        items: items.map((line) => {
+          const mat = materialsById.get(line.materialId);
+          return {
+            materialId: line.materialId,
+            quantity: line.quantity.trim(),
+            pricingUnit: (isFixedLoadMaterial(mat) ? "LOAD" : "FT3") as "LOAD" | "FT3",
+            vehicleCategory: line.vehicleCategory,
+          };
+        }),
         hasTransport: withTransport,
         transportFee: withTransport ? transportFee.trim() || "0.00" : "0.00",
-
-          initialPaymentAmount: totals.paidAmount.toFixed(2),
-
-          ...(Number(cashReceived.trim() || "0.00") > 0
-  ? {
-      initialCashTendered: cashReceived.trim(),
-    }
+        initialPaymentAmount: formatCentsAsDecimalStr(paidCents),
+        ...(Number(cashReceived.trim() || "0.00") > 0
+          ? { initialCashTendered: cashReceived.trim() }
           : {}),
-
         ...(remarks.trim() ? { remarks: remarks.trim() } : {}),
-
-        idempotencyKey,
+        ...(replacesInvoiceId !== undefined ? { replacesInvoiceId } : {}),
+        clientIntentKey: idempotencyKey,
       };
 
-      const res = await issueInvoiceRequest(payload);
+      let readyIntent: InvoiceIssuanceIntentDto;
+      if (activeIntent && activeIntent.status === "DRAFT") {
+        readyIntent = await updateInvoiceIntent(activeIntent.id, {
+          expectedRevision: activeIntent.revision,
+          ...intentBasePayload,
+          confirmReady: true,
+        });
+        setActiveIntent(readyIntent);
+      } else {
+        const { intent: initialIntent } = await createOrRecoverInvoiceIntent(intentBasePayload);
+        readyIntent = initialIntent;
+        if (readyIntent.status === "DRAFT") {
+          readyIntent = await updateInvoiceIntent(readyIntent.id, {
+            expectedRevision: readyIntent.revision,
+            confirmReady: true,
+          });
+        }
+        setActiveIntent(readyIntent);
+      }
+
+      const res = await submitInvoiceIntent(readyIntent.id, {
+        requestHash: readyIntent.requestHash,
+      });
+      try {
+        window.sessionStorage.removeItem("npr.activeInvoiceClientIntentKey");
+      } catch {
+        // Ignore
+      }
+      setActiveIntent(null);
+      setInspectedReadyIntent(null);
       setPersistedInvoice(res.invoice);
+      void loadDiscovery();
       return res.invoice;
     } catch (err) {
+      if (err instanceof ApiError && err.code === "STALE_PRICE") {
+        fetchMaterials().then(setMaterials).catch(() => undefined);
+      }
       setSubmitError(
         err instanceof ApiError
           ? err.message
@@ -317,13 +499,279 @@ export function useInvoiceForm() {
     }
   };
 
+  const applyDraftIntentToForm = async (intent: InvoiceIssuanceIntentDto) => {
+    if (intent.status !== "DRAFT" || intent.isExpired) {
+      setActionError("Expired or non-DRAFT intents cannot be resumed for editing.");
+      return;
+    }
+    setActiveIntent(intent);
+    setInspectedReadyIntent(null);
+    setIdempotencyKey(intent.clientIntentKey);
+    try {
+      window.sessionStorage.setItem(ACTIVE_INTENT_STORAGE_KEY, intent.clientIntentKey);
+    } catch {
+      // Ignore
+    }
+
+    if (intent.customerId != null) {
+      setCustomerDraft({ name: "", phone: "", location: "" });
+      setSelectedCustomer({
+        id: intent.customerId,
+        name: `Customer #${intent.customerId}`,
+        phone: "",
+        location: "",
+        notes: null,
+        createdAt: intent.createdAt,
+      });
+      try {
+        const detail = await fetchCustomerDetail(intent.customerId);
+        if (detail?.customer) {
+          setSelectedCustomer({
+            id: detail.customer.id,
+            name: detail.customer.name,
+            phone: detail.customer.phone,
+            location: detail.customer.location,
+            notes: detail.customer.notes,
+            createdAt: detail.customer.createdAt,
+          });
+        }
+      } catch {
+        // Keep minimal customerId selection if lookup fails
+      }
+    } else if (intent.newCustomerPayload) {
+      setSelectedCustomer(null);
+      setCustomerDraft({
+        name: intent.newCustomerPayload.name,
+        phone: intent.newCustomerPayload.phone,
+        location: intent.newCustomerPayload.location,
+      });
+    }
+
+    if (intent.issuancePayload) {
+      const resumedItems: InvoiceLineDraft[] = intent.issuancePayload.items.map((it, idx) => ({
+        rowKey: Date.now() + idx,
+        materialId: it.materialId,
+        vehicleCategory: it.vehicleCategory,
+        quantity: it.quantity,
+      }));
+      if (resumedItems.length > 0) {
+        setItems(resumedItems);
+      }
+      setWithTransport(Boolean(intent.issuancePayload.hasTransport));
+      setTransportFee(intent.issuancePayload.transportFee || "0.00");
+      setRemarks(intent.issuancePayload.remarks ?? "");
+    }
+    setCashReceived(intent.initialCashTendered ?? intent.initialPaymentAmount ?? "0.00");
+  };
+
+  const resumeDraftIntent = async (summaryIntent: InvoiceIssuanceIntentDto) => {
+    if (actionInFlightRef.current || actionBusy) return;
+    actionInFlightRef.current = true;
+    setActionBusy(true);
+    setActionError(null);
+    setStalePriceDetected(false);
+    setSubmitError(null);
+    try {
+      const intent = await fetchInvoiceIntentById(summaryIntent.id);
+      await applyDraftIntentToForm(intent);
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.message : "Failed to load draft invoice details."
+      );
+    } finally {
+      actionInFlightRef.current = false;
+      setActionBusy(false);
+    }
+  };
+
+  const openCommittedInvoice = async (invoiceId: number) => {
+    if (actionInFlightRef.current || actionBusy) return;
+    actionInFlightRef.current = true;
+    setActionBusy(true);
+    setActionError(null);
+    setStalePriceDetected(false);
+    try {
+      const inv = await fetchInvoiceDetail(invoiceId);
+      setPersistedInvoice(inv);
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.message : "Failed to load committed invoice."
+      );
+    } finally {
+      actionInFlightRef.current = false;
+      setActionBusy(false);
+    }
+  };
+
+  const inspectIntentStatus = async (intent: InvoiceIssuanceIntentDto) => {
+    if (actionInFlightRef.current || actionBusy) return;
+    actionInFlightRef.current = true;
+    setActionBusy(true);
+    setActionError(null);
+    setStalePriceDetected(false);
+    try {
+      const latest = await fetchInvoiceIntentById(intent.id);
+      if (latest.status === "COMMITTED" && latest.committedInvoiceId !== null) {
+        const inv = await fetchInvoiceDetail(latest.committedInvoiceId);
+        try {
+          window.sessionStorage.removeItem(ACTIVE_INTENT_STORAGE_KEY);
+        } catch {
+          // Ignore
+        }
+        setActiveIntent(null);
+        setInspectedReadyIntent(null);
+        setPersistedInvoice(inv);
+        void loadDiscovery();
+        return;
+      }
+      if (latest.status === "CANCELLED") {
+        setInspectedReadyIntent(null);
+        setActionError("This invoice intent has already been cancelled.");
+        void loadDiscovery();
+        return;
+      }
+      if (latest.status === "READY") {
+        setOwnerReceiverChoice("UNKNOWN");
+        setOwnerRecoveryReason("");
+        setCancelReason("");
+        setCancelCashDecision("NOT_COLLECTED");
+        setInspectedReadyIntent(latest);
+        return;
+      }
+      await applyDraftIntentToForm(latest);
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.message : "Failed to retrieve authoritative intent status."
+      );
+    } finally {
+      actionInFlightRef.current = false;
+      setActionBusy(false);
+    }
+  };
+
+  const confirmReadySubmit = async () => {
+    if (!inspectedReadyIntent || actionInFlightRef.current || actionBusy) return;
+    setActionError(null);
+    setStalePriceDetected(false);
+
+    const isCrossUserOwnerRecovery =
+      isOwner && inspectedReadyIntent.createdByUserId !== user?.id;
+    const hasPositiveInitPay = Number(inspectedReadyIntent.initialPaymentAmount) > 0;
+
+    let cashReceiverUserId: string | undefined;
+    let receiverConfirmationReason: string | undefined;
+
+    if (isCrossUserOwnerRecovery && hasPositiveInitPay) {
+      if (ownerReceiverChoice === "UNKNOWN") {
+        setActionError("Select who physically received the cash before issuing another cashier's READY invoice.");
+        return;
+      }
+      if (ownerRecoveryReason.trim().length < 5) {
+        setActionError("Enter an explicit confirmation reason (at least 5 characters) for Owner recovery.");
+        return;
+      }
+      cashReceiverUserId =
+        ownerReceiverChoice === "OWNER_SELF"
+          ? user?.id
+          : inspectedReadyIntent.createdByUserId;
+      receiverConfirmationReason = ownerRecoveryReason.trim();
+    }
+
+    actionInFlightRef.current = true;
+    setActionBusy(true);
+    try {
+      const res = await submitInvoiceIntent(inspectedReadyIntent.id, {
+        requestHash: inspectedReadyIntent.requestHash,
+        ...(cashReceiverUserId ? { cashReceiverUserId } : {}),
+        ...(receiverConfirmationReason ? { receiverConfirmationReason } : {}),
+      });
+      try {
+        window.sessionStorage.removeItem(ACTIVE_INTENT_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+      setActiveIntent(null);
+      setInspectedReadyIntent(null);
+      setPersistedInvoice(res.invoice);
+      void loadDiscovery();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "STALE_PRICE") {
+        fetchMaterials().then(setMaterials).catch(() => undefined);
+        setStalePriceDetected(true);
+      }
+      setActionError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to confirm READY invoice. Check status before retrying."
+      );
+    } finally {
+      actionInFlightRef.current = false;
+      setActionBusy(false);
+    }
+  };
+
+  const cancelTargetIntent = async (
+    target: InvoiceIssuanceIntentDto,
+    reasonText: string,
+    cashDecision?: CashReconciliationDecision
+  ) => {
+    if (actionInFlightRef.current || actionBusy) return;
+    const trimmed = reasonText.trim();
+    if (trimmed.length < 5) {
+      setActionError("Cancellation reason must be at least 5 characters.");
+      return;
+    }
+    actionInFlightRef.current = true;
+    setActionBusy(true);
+    setActionError(null);
+    setStalePriceDetected(false);
+    try {
+      const hasPosPay = Number(target.initialPaymentAmount) > 0;
+      await cancelInvoiceIntent(target.id, {
+        reason: trimmed,
+        ...(target.status === "READY" && hasPosPay && cashDecision
+          ? { cashReconciliationDecision: cashDecision }
+          : {}),
+      });
+      if (activeIntent?.id === target.id) {
+        setActiveIntent(null);
+      }
+      if (inspectedReadyIntent?.id === target.id) {
+        setInspectedReadyIntent(null);
+      }
+      setCancelReason("");
+      await loadDiscovery();
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError ? err.message : "Failed to cancel invoice intent."
+      );
+    } finally {
+      actionInFlightRef.current = false;
+      setActionBusy(false);
+    }
+  };
+
+  const closeReadyInspector = () => {
+    setInspectedReadyIntent(null);
+    setActionError(null);
+    setStalePriceDetected(false);
+  };
+
   const resetForNewInvoice = () => {
     setSelectedCustomer(null);
     setCustomerDraft({ name: "", phone: "", location: "" });
-    setVehicleCategory("TRACTOR");
+    const defaultQty =
+      materials.length > 0 && isFixedLoadMaterial(materials[0]) ? "1.00" : "1.000";
     setItems(
       materials.length > 0
-        ? [{ rowKey: Date.now(), materialId: materials[0].id, quantity: "1.000" }]
+        ? [
+            {
+              rowKey: Date.now(),
+              materialId: materials[0].id,
+              vehicleCategory: "TRACTOR",
+              quantity: defaultQty,
+            },
+          ]
         : []
     );
     setWithTransport(false);
@@ -332,22 +780,57 @@ export function useInvoiceForm() {
     setRemarks("");
     setPersistedInvoice(null);
     setSubmitError(null);
-    setIdempotencyKey(generateUuid());
+    setActiveIntent(null);
+    setInspectedReadyIntent(null);
+    setActionError(null);
+    const fresh = generateUuid();
+    setIdempotencyKey(fresh);
+    try {
+      window.sessionStorage.setItem(ACTIVE_INTENT_STORAGE_KEY, fresh);
+    } catch {
+      // Ignore
+    }
+    void loadDiscovery();
   };
 
   return {
+    isOwner,
+    currentUserId: user?.id ?? null,
     materials,
     materialsLoading,
     materialsError,
     reloadMaterials: loadMaterials,
+    unresolvedIntents,
+    recentCommittedIntents,
+    discoveryLoading,
+    discoveryError,
+    reloadDiscovery: loadDiscovery,
+    activeIntent,
+    inspectedReadyIntent,
+    ownerReceiverChoice,
+    setOwnerReceiverChoice,
+    ownerRecoveryReason,
+    setOwnerRecoveryReason,
+    cancelReason,
+    setCancelReason,
+    cancelCashDecision,
+    setCancelCashDecision,
+    actionBusy,
+    actionError,
+    stalePriceDetected,
+    resumeDraftIntent,
+    inspectIntentStatus,
+    confirmReadySubmit,
+    cancelTargetIntent,
+    openCommittedInvoice,
+    closeReadyInspector,
     selectedCustomer,
     customerDraft,
     handleSelectCustomer,
     handleChangeCustomerDraft,
-    vehicleCategory,
-    handleSelectVehicleCategory,
     items,
     updateMaterial,
+    updateVehicleCategory,
     updateQuantity,
     addItem,
     removeItem,

@@ -12,6 +12,12 @@ export function createInvoicesRouter(
 
   router.get("/", requireAuth, requireRole("OWNER", "CASHIER"), controller.list);
   router.get(
+    "/outstanding",
+    requireAuth,
+    requireRole("OWNER", "CASHIER"),
+    controller.listOutstanding
+  );
+  router.get(
     "/:id",
     requireAuth,
     requireRole("OWNER", "CASHIER"),
@@ -22,6 +28,12 @@ export function createInvoicesRouter(
     requireAuth,
     requireRole("OWNER", "CASHIER"),
     controller.create
+  );
+  router.post(
+    "/:id/cancel",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.cancel
   );
 
   return router;

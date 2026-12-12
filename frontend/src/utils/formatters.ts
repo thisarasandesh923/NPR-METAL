@@ -59,3 +59,47 @@ export function formatColomboDate(dateValue: string): string {
     return dateValue;
   }
 }
+
+export function formatInvoiceVehicleHeaderLabel(
+  category: string | null | undefined
+): string | null {
+  if (category === "TRACTOR") return "Tractor (ට්‍රැක්ටර්)";
+  if (category === "TIPPER") return "Tipper (ටිපර්)";
+  if (category === "MIXED") return "Mixed (Tractor & Tipper)";
+  return null;
+}
+
+export function formatInvoiceVehicleHeaderBadge(
+  category: string | null | undefined
+): string | null {
+  if (category === "TRACTOR") return "🚜 Tractor";
+  if (category === "TIPPER") return "🚚 Tipper";
+  if (category === "MIXED") return "Mixed (Tractor & Tipper)";
+  return null;
+}
+
+export function formatInvoiceVehicleRateBadge(
+  category: string | null | undefined
+): string | null {
+  if (category === "TRACTOR") return "🚜 Tractor Rate";
+  if (category === "TIPPER") return "🚚 Tipper Rate";
+  if (category === "MIXED") return "Mixed (Tractor & Tipper)";
+  return null;
+}
+
+export function formatItemMaterialWithVehicle(
+  materialName: string,
+  itemVehicleCategory?: string | null,
+  invoiceVehicleCategory?: string | null
+): string {
+  const effectiveCategory =
+    itemVehicleCategory === "TRACTOR" || itemVehicleCategory === "TIPPER"
+      ? itemVehicleCategory
+      : invoiceVehicleCategory === "TRACTOR" || invoiceVehicleCategory === "TIPPER"
+      ? invoiceVehicleCategory
+      : null;
+  if (!effectiveCategory) {
+    return materialName;
+  }
+  return `${materialName} — ${effectiveCategory === "TRACTOR" ? "Tractor" : "Tipper"}`;
+}

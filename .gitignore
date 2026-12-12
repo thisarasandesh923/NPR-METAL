@@ -3,6 +3,12 @@
 .env.*
 *.env
 !.env.example
+backup password.txt
+*.pem
+*.key
+*.dump
+*.dump.sha256.json
+*.snapshot.json
 
 # Dependencies
 node_modules/

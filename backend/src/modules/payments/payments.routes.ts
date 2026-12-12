@@ -17,6 +17,20 @@ export function createPaymentsRouter(
     controller.record
   );
 
+  router.get(
+    "/idempotency/:key",
+    requireAuth,
+    requireRole("OWNER", "CASHIER"),
+    controller.recoveryStatus
+  );
+
+  router.get(
+    "/:id/receipt",
+    requireAuth,
+    requireRole("OWNER", "CASHIER"),
+    controller.receipt
+  );
+
   router.post(
     "/:id/adjust",
     requireAuth,

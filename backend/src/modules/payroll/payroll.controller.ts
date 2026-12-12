@@ -83,6 +83,29 @@ const expenseSchema = z.object({
   idempotencyKey: z.string().trim().min(16).max(64),
 });
 
+const correctExpenseSchema = z.object({
+  adjustmentType: z.enum(["ENTRY_REVERSAL", "CASH_RECOVERY"]),
+  adjustmentAmount: z.union([z.string().trim().min(1), z.number().finite()]),
+  reason: z.string().trim().min(10, "Correction reason must be at least 10 characters.").max(500),
+  idempotencyKey: z.string().trim().min(16, "Idempotency key must be at least 16 characters.").max(64),
+  replacement: z
+    .object({
+      expenseDate: z.string().regex(DATE_REGEX),
+      category: z.string().trim().min(2).max(60),
+      description: z.string().trim().min(3).max(500),
+      amount: z.union([z.string().trim().min(1), z.number().finite()]),
+    })
+    .optional(),
+});
+
+const adjustAdvanceSchema = z.object({
+  adjustmentType: z.enum(["AMOUNT_CORRECTION", "VOID"]),
+  correctedAmount: z.union([z.string().trim().min(1), z.number().finite()]).optional(),
+  expectedPriorAmount: z.union([z.string().trim().min(1), z.number().finite()]).optional(),
+  reason: z.string().trim().min(10, "Adjustment reason must be at least 10 characters.").max(500),
+  idempotencyKey: z.string().trim().min(16, "Idempotency key must be at least 16 characters.").max(64),
+});
+
 function parseIdParam(raw: string | string[] | undefined, label: string): number {
   const s = Array.isArray(raw) ? raw[0] : raw;
   const num = Number(s);
@@ -357,6 +380,7 @@ export class PayrollController {
   listExpenses = async (req: Request, res: Response): Promise<void> => {
     const category = typeof req.query.category === "string" ? req.query.category.trim() : undefined;
     const userId = typeof req.query.userId === "string" ? req.query.userId : undefined;
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : undefined;
     const dateFrom = typeof req.query.dateFrom === "string" && DATE_REGEX.test(req.query.dateFrom) ? req.query.dateFrom : undefined;
     const dateTo = typeof req.query.dateTo === "string" && DATE_REGEX.test(req.query.dateTo) ? req.query.dateTo : undefined;
     const limit = typeof req.query.limit === "string" ? Number(req.query.limit) : undefined;
@@ -365,6 +389,7 @@ export class PayrollController {
     const expenses = await this.payrollService.getExpenses({
       category: category || undefined,
       userId,
+      search: search || undefined,
       dateFrom,
       dateTo,
       limit: Number.isInteger(limit) && limit! > 0 ? limit : undefined,
@@ -387,6 +412,54 @@ export class PayrollController {
       ipAddress,
     });
     res.status(201).json({ success: true, data: result });
+  };
+
+  correctExpense = async (req: Request, res: Response): Promise<void> => {
+    if (!req.auth) throw new UnauthorizedError();
+    const expenseId = parseIdParam(req.params.id, "operational expense id");
+    const parsed = correctExpenseSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid expense correction payload.");
+    }
+    const ipAddress = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 45);
+    const result = await this.payrollService.correctOperationalExpense(expenseId, parsed.data, {
+      userId: req.auth.user.id,
+      username: req.auth.user.username,
+      role: req.auth.user.role,
+      fullName: req.auth.user.fullName,
+      ipAddress,
+    });
+    res.status(201).json({ success: true, data: result });
+  };
+
+  listExpenseAdjustments = async (req: Request, res: Response): Promise<void> => {
+    const expenseId = parseIdParam(req.params.id, "operational expense id");
+    const adjustments = await this.payrollService.getOperationalExpenseAdjustments(expenseId);
+    res.status(200).json({ success: true, data: { expenseId, adjustments } });
+  };
+
+  adjustAdvance = async (req: Request, res: Response): Promise<void> => {
+    if (!req.auth) throw new UnauthorizedError();
+    const advanceId = parseIdParam(req.params.id, "worker advance id");
+    const parsed = adjustAdvanceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid worker advance adjustment payload.");
+    }
+    const ipAddress = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 45);
+    const result = await this.payrollService.adjustWorkerAdvance(advanceId, parsed.data, {
+      userId: req.auth.user.id,
+      username: req.auth.user.username,
+      role: req.auth.user.role,
+      fullName: req.auth.user.fullName,
+      ipAddress,
+    });
+    res.status(201).json({ success: true, data: result });
+  };
+
+  listAdvanceAdjustments = async (req: Request, res: Response): Promise<void> => {
+    const advanceId = parseIdParam(req.params.id, "worker advance id");
+    const adjustments = await this.payrollService.getWorkerAdvanceAdjustments(advanceId);
+    res.status(200).json({ success: true, data: { advanceId, adjustments } });
   };
 }
 
