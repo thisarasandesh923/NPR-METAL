@@ -10,10 +10,11 @@ export interface RecordPaymentInput {
 
 export interface AdjustPaymentInput {
   paymentId: number;
-  adjustmentType: "ENTRY_REVERSAL";
+  adjustmentType: "ENTRY_REVERSAL" | "CASH_REFUND";
   amount: string | number;
   reason: string;
   idempotencyKey: string;
+  performedByUserId?: string;
 }
 
 export interface CreatedPaymentRow {

@@ -1,4 +1,8 @@
-import type { OperationalApprovalStatus } from "../approvals/approvals.repository.js";
+import type {
+  OperationalApprovalStatus,
+  OperationalCorrectionType,
+  OperationalRecordCorrectionDto,
+} from "../approvals/approvals.repository.js";
 
 export interface ProductionLogDto {
   id: number;
@@ -24,6 +28,11 @@ export interface ProductionLogDto {
   reviewedAt: string | null;
   reviewReason: string | null;
   updatedAt: string;
+  isSuperseded?: boolean;
+  correctionNumber?: string | null;
+  correctionType?: OperationalCorrectionType | null;
+  correctionReason?: string | null;
+  replacementRecordId?: number | null;
 }
 
 export interface ProductionLogInput {
@@ -34,5 +43,19 @@ export interface ProductionLogInput {
   shiftLabel?: string | null;
   quantityProduced: string | number;
   remarks?: string | null;
+}
+
+export interface CorrectApprovedProductionLogInput {
+  correctionType: OperationalCorrectionType;
+  reason: string;
+  idempotencyKey: string;
+  replacement?: ProductionLogInput;
+}
+
+export interface CorrectApprovedProductionLogResult {
+  correction: OperationalRecordCorrectionDto;
+  originalProductionLog: ProductionLogDto;
+  replacementProductionLog: ProductionLogDto | null;
+  replayed: boolean;
 }
 

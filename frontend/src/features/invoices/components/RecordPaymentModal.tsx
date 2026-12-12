@@ -1,11 +1,25 @@
 
-import { useState, type FormEvent } from "react";
-import { recordCashPaymentRequest } from "../../../api/billing.ts";
+import { useEffect, useState, type FormEvent } from "react";
+import {
+  createOrRecoverPaymentIntent,
+  fetchInvoiceDetail,
+  fetchPaymentIntentById,
+  fetchRecentCommittedPaymentIntents,
+  fetchUnresolvedPaymentIntents,
+  submitPaymentIntent,
+  updatePaymentIntent,
+} from "../../../api/billing.ts";
 import { ApiError } from "../../../api/client.ts";
 import { Icon } from "../../../components/ui/Icon.tsx";
+import { useAuth } from "../../../context/AuthContext.tsx";
 import { useLanguage } from "../../../i18n/LanguageContext.tsx";
 import type { InvoiceDetail } from "../../../types/billing.ts";
 import { formatLkr } from "../../../utils/formatters.ts";
+import {
+  clearPendingPayment,
+  loadPendingPayment,
+  savePendingPayment,
+} from "../paymentRecovery.ts";
 
 interface RecordPaymentModalProps {
   invoice: InvoiceDetail;
@@ -14,6 +28,7 @@ interface RecordPaymentModalProps {
     updatedInvoice: InvoiceDetail,
     receiptNumber: string
   ) => void;
+  onRefreshInvoice?: () => Promise<void>;
 }
 
 const MAX_CASH_CENTS = 999_999_999_999n;
@@ -54,23 +69,90 @@ export function RecordPaymentModal({
   invoice,
   onClose,
   onSuccess,
+  onRefreshInvoice,
 }: RecordPaymentModalProps) {
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const recoveryUserId = user?.id ?? "local-user";
 
-  const [amount, setAmount] = useState(invoice.balanceDue);
+  const [pendingRecovery, setPendingRecovery] = useState(() =>
+    loadPendingPayment(recoveryUserId, invoice.id)
+  );
+
+  const [amount, setAmount] = useState(
+    () => pendingRecovery?.amount ?? invoice.balanceDue
+  );
 
   const [cashTendered, setCashTendered] = useState(
-    invoice.balanceDue
+    () => pendingRecovery?.cashTendered ?? invoice.balanceDue
   );
 
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(() => pendingRecovery?.notes ?? "");
 
   const [idempotencyKey, setIdempotencyKey] = useState(
-    () => generateUuid()
+    () => pendingRecovery?.idempotencyKey ?? generateUuid()
   );
+  const [activeIntentId, setActiveIntentId] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(
+    pendingRecovery
+      ? "A previous payment attempt had an uncertain network outcome. Retry with the saved idempotency key or refresh/discard before entering a new amount."
+      : null
+  );
+  const [isConflict, setIsConflict] = useState(false);
+  const [isUncertainNetwork, setIsUncertainNetwork] = useState(
+    () => Boolean(pendingRecovery)
+  );
+
+  useEffect(() => {
+    const recovered = loadPendingPayment(recoveryUserId, invoice.id);
+    if (recovered) {
+      setPendingRecovery(recovered);
+      setAmount(recovered.amount);
+      setCashTendered(recovered.cashTendered);
+      setNotes(recovered.notes);
+      setIdempotencyKey(recovered.idempotencyKey);
+      setIsUncertainNetwork(true);
+      setError(
+        "A previous payment attempt had an uncertain network outcome. Retry with the saved idempotency key or refresh/discard before entering a new amount."
+      );
+    }
+
+    // Server-side durable discovery across browser closure / device switch
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetchUnresolvedPaymentIntents(
+          invoice.customerId,
+          controller.signal
+        );
+        const match = res.intents.find(
+          (it) =>
+            it.allocationMode === "SINGLE" &&
+            it.plannedAllocations.some((a) => a.invoiceId === invoice.id)
+        );
+        if (match && !recovered) {
+          setActiveIntentId(match.id);
+          setIdempotencyKey(match.clientIntentKey);
+          setAmount(match.paymentAmount);
+          if (match.cashTendered !== null) {
+            setCashTendered(match.cashTendered);
+          }
+          setIsUncertainNetwork(true);
+          setError(
+            "The previous payment attempt has not yet been confirmed. Check its status before recording another payment."
+          );
+        }
+      } catch {
+        // Ignore discovery failure if offline or mocked
+      }
+    })();
+
+    return () => controller.abort();
+  }, [recoveryUserId, invoice.id, invoice.customerId]);
 
   // Payment amount changes reset the default cash tendered.
   const handleAmountChange = (val: string) => {
@@ -166,30 +248,189 @@ export function RecordPaymentModal({
 
     setSubmitting(true);
     setError(null);
+    setIsConflict(false);
+    setIsUncertainNetwork(false);
+
+    savePendingPayment({
+      userId: recoveryUserId,
+      invoiceId: invoice.id,
+      idempotencyKey,
+      amount: trimmedAmount,
+      cashTendered: trimmedCash,
+      notes: notes.trim(),
+      state: "in_flight",
+      updatedAt: new Date().toISOString(),
+    });
 
     try {
-      const result = await recordCashPaymentRequest({
-        invoiceId: invoice.id,
-        amount: trimmedAmount,
-        cashTendered: trimmedCash,
-        idempotencyKey,
+      let intent = activeIntentId
+        ? await fetchPaymentIntentById(activeIntentId)
+        : (
+            await createOrRecoverPaymentIntent({
+              clientIntentKey: idempotencyKey,
+              customerId: invoice.customerId,
+              allocationMode: "SINGLE",
+              paymentAmount: trimmedAmount,
+              cashTendered: trimmedCash,
+              singleInvoiceId: invoice.id,
+            })
+          ).intent;
+
+      setActiveIntentId(intent.id);
+
+      if (intent.status === "DRAFT") {
+        const updated = await updatePaymentIntent(intent.id, {
+          expectedRevision: intent.revision,
+          confirmReady: true,
+        });
+        intent = updated.intent;
+      }
+
+      const result = await submitPaymentIntent(intent.id, {
+        requestHash: intent.requestHash,
         notes: notes.trim() || null,
       });
 
-      onSuccess(
-        result.invoice,
-        result.payment.receiptNumber
-      );
+      clearPendingPayment(recoveryUserId, invoice.id);
+      setPendingRecovery(null);
+      const receiptNum =
+        result.receipt.allocations[0]?.receiptNumber ??
+        result.receipt.collectionNumber;
+
+      let updatedInvoice = invoice;
+      try {
+        updatedInvoice = await fetchInvoiceDetail(invoice.id);
+      } catch {
+        // Keep optimistic fallback if detail endpoint is unavailable in isolated tests
+      }
+
+      onSuccess(updatedInvoice, receiptNum);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message);
-      } else {
+      const isUncertain =
+        !(err instanceof ApiError) ||
+        err.status === 0 ||
+        err.code === "NETWORK_ERROR" ||
+        err.status >= 500;
+
+      if (isUncertain) {
+        const uncertainRec = {
+          userId: recoveryUserId,
+          invoiceId: invoice.id,
+          idempotencyKey,
+          amount: trimmedAmount,
+          cashTendered: trimmedCash,
+          notes: notes.trim(),
+          state: "uncertain" as const,
+          updatedAt: new Date().toISOString(),
+        };
+        savePendingPayment(uncertainRec);
+        setPendingRecovery(uncertainRec);
+        setIsUncertainNetwork(true);
         setError(
-          "Failed to record cash payment. Please try again."
+          "Connection lost, timed out, or server error before confirmation. Check Server Status or retry using the same idempotency key so this payment will not be recorded twice."
         );
+      } else {
+        if (err.code === "IDEMPOTENCY_CONFLICT") {
+          setIsUncertainNetwork(true);
+        } else {
+          clearPendingPayment(recoveryUserId, invoice.id);
+          setPendingRecovery(null);
+        }
+        setError(err.message);
+        setIsConflict(err.status === 409);
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleCheckServerStatus = async () => {
+    setCheckingStatus(true);
+    setError(null);
+    try {
+      // Check both active/unresolved and recent committed intents by clientIntentKey
+      if (activeIntentId) {
+        const intent = await fetchPaymentIntentById(activeIntentId);
+        if (intent.status === "COMMITTED") {
+          const submitted = await submitPaymentIntent(intent.id, {
+            requestHash: intent.requestHash,
+          });
+          clearPendingPayment(recoveryUserId, invoice.id);
+          setPendingRecovery(null);
+          setIsUncertainNetwork(false);
+          let updatedInvoice = invoice;
+          try {
+            updatedInvoice = await fetchInvoiceDetail(invoice.id);
+          } catch {
+            // Fallback
+          }
+          onSuccess(
+            updatedInvoice,
+            submitted.receipt.allocations[0]?.receiptNumber ??
+              submitted.receipt.collectionNumber
+          );
+          return;
+        }
+      }
+
+      const [unresolvedRes, recentCommitted] = await Promise.all([
+        fetchUnresolvedPaymentIntents(invoice.customerId),
+        fetchRecentCommittedPaymentIntents(invoice.customerId),
+      ]);
+
+      const committedMatch = recentCommitted.find(
+        (it) => it.clientIntentKey === idempotencyKey
+      );
+      if (committedMatch) {
+        const submitted = await submitPaymentIntent(committedMatch.id, {
+          requestHash: committedMatch.requestHash,
+        });
+        clearPendingPayment(recoveryUserId, invoice.id);
+        setPendingRecovery(null);
+        setIsUncertainNetwork(false);
+        let updatedInvoice = invoice;
+        try {
+          updatedInvoice = await fetchInvoiceDetail(invoice.id);
+        } catch {
+          // Fallback
+        }
+        onSuccess(
+          updatedInvoice,
+          submitted.receipt.allocations[0]?.receiptNumber ??
+            submitted.receipt.collectionNumber
+        );
+        return;
+      }
+
+      const unresolvedMatch = unresolvedRes.intents.find(
+        (it) => it.clientIntentKey === idempotencyKey
+      );
+      if (unresolvedMatch) {
+        setActiveIntentId(unresolvedMatch.id);
+      }
+
+      const verifiedRec = pendingRecovery
+        ? {
+            ...pendingRecovery,
+            state: "uncertain" as const,
+            updatedAt: new Date().toISOString(),
+          }
+        : null;
+      if (verifiedRec) {
+        savePendingPayment(verifiedRec);
+        setPendingRecovery(verifiedRec);
+      }
+      setError(
+        "No committed payment found yet — the previous request may still be processing. Retry Safe Verification with the same idempotency key rather than creating a new payment."
+      );
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Unable to verify payment status with server. Do not re-enter cash manually; retry Check Server Status."
+      );
+    } finally {
+      setCheckingStatus(false);
     }
   };
 
@@ -256,9 +497,47 @@ export function RecordPaymentModal({
         {error && (
           <div
             role="alert"
-            className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700"
+            className="mt-4 space-y-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700"
           >
-            {error}
+            <p>{error}</p>
+            {isConflict && onRefreshInvoice && (
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={async () => {
+                  setRefreshing(true);
+                  try {
+                    await onRefreshInvoice();
+                    setError(null);
+                    setIsConflict(false);
+                  } finally {
+                    setRefreshing(false);
+                  }
+                }}
+                className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-100"
+              >
+                {refreshing ? "Refreshing..." : "Refresh Invoice Balance"}
+              </button>
+            )}
+            {(isUncertainNetwork || Boolean(pendingRecovery)) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <p className="text-[11px] font-medium text-rose-600">
+                  Idempotency Key preserved: {idempotencyKey.slice(0, 12)}…
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={checkingStatus || submitting}
+                    onClick={() => void handleCheckServerStatus()}
+                    className="rounded border border-[#124f8c] bg-white px-2.5 py-0.5 text-[10px] font-bold text-[#124f8c] hover:bg-blue-50 disabled:opacity-50"
+                  >
+                    {checkingStatus
+                      ? "Checking Server..."
+                      : "Check Server Status"}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -278,11 +557,11 @@ export function RecordPaymentModal({
 
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || Boolean(pendingRecovery)}
                 onClick={() =>
                   handleAmountChange(invoice.balanceDue)
                 }
-                className="text-xs font-bold text-[#124f8c] hover:underline"
+                className="text-xs font-bold text-[#124f8c] hover:underline disabled:opacity-50"
               >
                 {t("payFullBalanceBtn")}
               </button>
@@ -292,7 +571,7 @@ export function RecordPaymentModal({
               id="payment-amount-input"
               type="text"
               inputMode="decimal"
-              disabled={submitting}
+              disabled={submitting || Boolean(pendingRecovery)}
               value={amount}
               onChange={(e) =>
                 handleAmountChange(e.target.value)
@@ -304,6 +583,19 @@ export function RecordPaymentModal({
 
             <p className="mt-1 text-xs text-slate-500">
               Amount recorded against the invoice.
+              {paymentCents !== null &&
+                balanceCents !== null &&
+                paymentCents > 0n &&
+                paymentCents <= balanceCents && (
+                  <span className="ml-1.5 font-bold text-[#092547]">
+                    Predicted remaining:{" "}
+                    {formatLkr(
+                      `${((balanceCents - paymentCents) / 100n).toString()}.${String(
+                        (balanceCents - paymentCents) % 100n
+                      ).padStart(2, "0")}`
+                    )}
+                  </span>
+                )}
             </p>
           </div>
 

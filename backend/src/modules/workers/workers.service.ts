@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import {
   ConflictError,
@@ -14,9 +15,19 @@ import {
   toAbsoluteMinuteRange,
 } from "../../utils/time.js";
 import {
+  findApprovedPayrollPeriodCoveringWorkerDate,
+  findOperationalCorrectionByIdempotencyKey,
+  findOperationalCorrectionByOriginal,
   insertOperationalHistory,
+  insertOperationalRecordCorrection,
   type OperationalApprovalStatus,
 } from "../approvals/approvals.repository.js";
+import {
+  acquireIdempotencyLock,
+  deleteExpiredIdempotencyRecord,
+  findIdempotencyRecord,
+  insertIdempotencyRecord,
+} from "../invoices/invoices.repository.js";
 import { insertAuthAuditLog } from "../auth/auth.repository.js";
 import type { UserRole } from "../auth/auth.types.js";
 import {
@@ -33,9 +44,12 @@ import {
 } from "./workers.repository.js";
 import type {
   AttendanceInput,
+  CorrectApprovedAttendanceInput,
+  CorrectApprovedAttendanceResult,
   EmploymentStatus,
   WorkerAttendanceDto,
   WorkerDto,
+  WorkerHistoryDto,
 } from "./workers.types.js";
 
 function parseOvertimeHoursStr(
@@ -62,8 +76,120 @@ function parseOvertimeHoursStr(
 export class WorkersService {
   constructor(private readonly pool: Pool) {}
 
-  async getWorkers(includeInactive = false): Promise<WorkerDto[]> {
-    return listWorkers(this.pool, includeInactive);
+  async getWorkers(
+    options: boolean | { includeInactive?: boolean; search?: string; status?: EmploymentStatus } = false
+  ): Promise<WorkerDto[]> {
+    return listWorkers(this.pool, options);
+  }
+
+  async getWorkerHistory(workerId: number): Promise<WorkerHistoryDto> {
+    if (!Number.isInteger(workerId) || workerId <= 0) {
+      throw new ValidationError("Valid worker ID is required.");
+    }
+    const worker = await findWorkerById(this.pool, workerId);
+    if (!worker) throw new NotFoundError("Worker not found.");
+
+    const [compRes, recentAttendance, advRes, payRes] = await Promise.all([
+      this.pool.query<{
+        pay_arrangement: string;
+        base_rate: string | null;
+        overtime_hourly_rate: string | null;
+        effective_from: string;
+        notes: string | null;
+      }>(
+        `SELECT pay_arrangement, base_rate::text AS base_rate,
+                overtime_hourly_rate::text AS overtime_hourly_rate,
+                effective_from::text AS effective_from, notes
+         FROM public.worker_compensation_profiles
+         WHERE worker_id = $1
+         LIMIT 1`,
+        [workerId]
+      ),
+      listAttendanceRecords(this.pool, { workerId, limit: 50 }),
+      this.pool.query<{
+        id: string | number;
+        advance_number: string;
+        advance_date: string;
+        amount: string;
+        effective_amount: string;
+        reason: string;
+        created_at: Date;
+      }>(
+        `SELECT
+           wa.id, wa.advance_number, wa.advance_date::text AS advance_date,
+           wa.amount::text AS amount,
+           COALESCE(
+             (SELECT waa.corrected_amount::text
+              FROM public.worker_advance_adjustments waa
+              WHERE waa.worker_advance_id = wa.id
+              ORDER BY waa.id DESC LIMIT 1),
+             wa.amount::text
+           ) AS effective_amount,
+           wa.reason, wa.created_at
+         FROM public.worker_advances wa
+         WHERE wa.worker_id = $1
+         ORDER BY wa.advance_date DESC, wa.id DESC
+         LIMIT 50`,
+        [workerId]
+      ),
+      this.pool.query<{
+        id: string | number;
+        payroll_period_id: string | number;
+        period_label: string;
+        start_date: string;
+        end_date: string;
+        gross_pay: string;
+        advance_deduction: string;
+        net_payable: string;
+        status: string;
+      }>(
+        `SELECT
+           pe.id, pe.payroll_period_id, pp.period_label,
+           pp.start_date::text AS start_date, pp.end_date::text AS end_date,
+           pe.gross_pay::text AS gross_pay, pe.advance_deduction::text AS advance_deduction,
+           pe.net_payable::text AS net_payable, pe.status
+         FROM public.payroll_entries pe
+         JOIN public.payroll_periods pp ON pp.id = pe.payroll_period_id
+         WHERE pe.worker_id = $1
+         ORDER BY pp.start_date DESC, pe.id DESC
+         LIMIT 50`,
+        [workerId]
+      ),
+    ]);
+
+    return {
+      worker,
+      compensationProfile: compRes.rows[0]
+        ? {
+            payArrangement: compRes.rows[0].pay_arrangement,
+            baseRate: compRes.rows[0].base_rate,
+            overtimeHourlyRate: compRes.rows[0].overtime_hourly_rate,
+            effectiveFrom: compRes.rows[0].effective_from,
+            notes: compRes.rows[0].notes,
+          }
+        : null,
+      recentAttendance,
+      advances: advRes.rows.map((r) => ({
+        id: Number(r.id),
+        advanceNumber: r.advance_number,
+        advanceDate: r.advance_date,
+        amount: r.amount,
+        effectiveAmount: r.effective_amount,
+        reason: r.reason,
+        createdAt: r.created_at.toISOString(),
+      })),
+      payrollEntries: payRes.rows.map((r) => ({
+        id: Number(r.id),
+        payrollPeriodId: Number(r.payroll_period_id),
+        periodLabel: r.period_label,
+        startDate: r.start_date,
+        endDate: r.end_date,
+        grossPay: r.gross_pay,
+        advanceDeduction: r.advance_deduction,
+        netPayable: r.net_payable,
+        status: r.status,
+      })),
+    };
   }
 
   async createWorker(
@@ -607,6 +733,281 @@ export class WorkersService {
       await client.query("COMMIT");
       inTx = false;
       return updated;
+    } catch (err) {
+      if (inTx) await client.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async correctApprovedAttendance(
+    id: number,
+    input: CorrectApprovedAttendanceInput,
+    actor: { ownerUserId: string; ipAddress: string }
+  ): Promise<CorrectApprovedAttendanceResult> {
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new ValidationError("Valid attendance ID is required.");
+    }
+    const trimmedReason = input.reason.trim();
+    if (trimmedReason.length < 10) {
+      throw new ValidationError("Correction reason must be at least 10 characters.");
+    }
+    const trimmedKey = input.idempotencyKey.trim();
+    if (trimmedKey.length < 16 || trimmedKey.length > 64) {
+      throw new ValidationError("Idempotency key must be between 16 and 64 characters.");
+    }
+    if (input.correctionType !== "VOID" && input.correctionType !== "REPLACEMENT") {
+      throw new ValidationError("correctionType must be VOID or REPLACEMENT.");
+    }
+    if (input.correctionType === "REPLACEMENT" && !input.replacement) {
+      throw new ValidationError("Replacement attendance payload is required for REPLACEMENT.");
+    }
+    if (input.correctionType === "VOID" && input.replacement) {
+      throw new ValidationError("Replacement payload is not allowed for VOID.");
+    }
+
+    const computedRepl = input.replacement
+      ? this.validateAndComputeAttendance(input.replacement)
+      : null;
+
+    const reqHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          actor: actor.ownerUserId,
+          recordType: "ATTENDANCE",
+          id,
+          correctionType: input.correctionType,
+          reason: trimmedReason,
+          replacement: input.replacement ?? null,
+        })
+      )
+      .digest("hex");
+
+    const client = await this.pool.connect();
+    let inTx = false;
+    try {
+      await client.query("BEGIN");
+      inTx = true;
+
+      await acquireIdempotencyLock(client, "CORRECT_OPERATIONAL_RECORD", trimmedKey);
+      const existingIdem = await findIdempotencyRecord(client, trimmedKey);
+      if (existingIdem) {
+        if (existingIdem.expires_at.getTime() <= Date.now()) {
+          await deleteExpiredIdempotencyRecord(client, trimmedKey);
+        } else {
+          if (
+            existingIdem.operation_type !== "CORRECT_OPERATIONAL_RECORD" ||
+            existingIdem.actor_user_id !== actor.ownerUserId ||
+            existingIdem.request_hash !== reqHash
+          ) {
+            throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+          }
+          const payload = existingIdem.response_payload as CorrectApprovedAttendanceResult;
+          await client.query("COMMIT");
+          inTx = false;
+          return { ...payload, replayed: true };
+        }
+      }
+
+      const existingCorr = await findOperationalCorrectionByIdempotencyKey(client, trimmedKey);
+      if (existingCorr) {
+        if (
+          existingCorr.recordType !== "ATTENDANCE" ||
+          existingCorr.originalRecordId !== id ||
+          existingCorr.authorizedByOwnerId !== actor.ownerUserId ||
+          existingCorr.correctionType !== input.correctionType ||
+          existingCorr.reason.trim() !== trimmedReason
+        ) {
+          throw new ConflictError("Idempotency key conflict.", "IDEMPOTENCY_CONFLICT");
+        }
+        const orig = (await findAttendanceById(client, id))!;
+        const repl = existingCorr.replacementRecordId
+          ? await findAttendanceById(client, existingCorr.replacementRecordId)
+          : null;
+        await client.query("COMMIT");
+        inTx = false;
+        return {
+          correction: existingCorr,
+          originalAttendance: orig,
+          replacementAttendance: repl,
+          replayed: true,
+        };
+      }
+
+      const current = await findAttendanceById(client, id, true);
+      if (!current) throw new NotFoundError("Attendance record not found.");
+      if (current.approvalStatus !== "APPROVED") {
+        throw new ConflictError(
+          `Only APPROVED attendance records can be Owner-corrected (current status: ${current.approvalStatus}).`
+        );
+      }
+
+      await client.query(
+        `SELECT pg_advisory_xact_lock(('x' || substr(md5($1), 1, 16))::bit(64)::bigint)`,
+        [`worker_payroll_adv_lock:${current.workerId}`]
+      );
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [`worker_att:${current.workerId}`]
+      );
+
+      const alreadyCorrected = await findOperationalCorrectionByOriginal(
+        client,
+        "ATTENDANCE",
+        id
+      );
+      if (alreadyCorrected) {
+        throw new ConflictError(
+          `Attendance record #${id} has already been corrected (${alreadyCorrected.correctionNumber}).`
+        );
+      }
+
+      const settledPeriod = await findApprovedPayrollPeriodCoveringWorkerDate(
+        client,
+        current.workerId,
+        current.workDate
+      );
+      if (settledPeriod) {
+        throw new ConflictError(
+          `Cannot modify approved attendance #${id} because it is already incorporated into APPROVED payroll "${settledPeriod.periodLabel}".`,
+          "ATTENDANCE_SETTLED_IN_APPROVED_PAYROLL"
+        );
+      }
+
+      let replacementRecord: WorkerAttendanceDto | null = null;
+      if (input.correctionType === "REPLACEMENT" && input.replacement && computedRepl) {
+        const replInput = input.replacement;
+        const worker = await findWorkerById(client, replInput.workerId);
+        if (!worker || worker.employmentStatus !== "ACTIVE") {
+          throw new ValidationError("Replacement worker is missing or not active.");
+        }
+        if (replInput.workerId !== current.workerId || replInput.workDate !== current.workDate) {
+          const replSettled = await findApprovedPayrollPeriodCoveringWorkerDate(
+            client,
+            replInput.workerId,
+            replInput.workDate
+          );
+          if (replSettled) {
+            throw new ConflictError(
+              `Replacement date falls inside APPROVED payroll "${replSettled.periodLabel}".`,
+              "ATTENDANCE_SETTLED_IN_APPROVED_PAYROLL"
+            );
+          }
+        }
+
+        const existing = await findAdjacentWorkerAttendanceIntervals(
+          client,
+          replInput.workerId,
+          replInput.workDate,
+          id
+        );
+        for (const row of existing) {
+          const otherRange = toAbsoluteMinuteRange(
+            row.workDate,
+            row.startTime,
+            row.endTime,
+            row.crossesMidnight
+          );
+          if (rangesOverlap(computedRepl.absRange, otherRange)) {
+            throw new ConflictError(
+              `Replacement attendance overlaps existing record (#${row.id} on ${row.workDate}).`
+            );
+          }
+        }
+
+        const replId = await insertAttendanceDraft(client, {
+          workDate: replInput.workDate,
+          workerId: replInput.workerId,
+          startTime: computedRepl.startTime,
+          endTime: computedRepl.endTime,
+          crossesMidnight: replInput.crossesMidnight,
+          breakMinutes: replInput.breakMinutes,
+          hoursWorked: computedRepl.hoursWorked,
+          overtimeHours: computedRepl.overtimeHours,
+          remarks: replInput.remarks?.trim() || null,
+          enteredByUserId: actor.ownerUserId,
+        });
+        await transitionAttendanceStatus(client, {
+          id: replId,
+          expectedVersion: 1,
+          nextStatus: "SUBMITTED",
+        });
+        await transitionAttendanceStatus(client, {
+          id: replId,
+          expectedVersion: 2,
+          nextStatus: "APPROVED",
+          reviewerOwnerId: actor.ownerUserId,
+          reason: `Replacement for #${id}: ${trimmedReason}`,
+        });
+        replacementRecord = (await findAttendanceById(client, replId))!;
+        await insertOperationalHistory(client, {
+          recordType: "ATTENDANCE",
+          recordId: replId,
+          action: "APPROVED",
+          fromStatus: "DRAFT",
+          toStatus: "APPROVED",
+          actorUserId: actor.ownerUserId,
+          reason: `Approved replacement for attendance #${id}: ${trimmedReason}`,
+          snapshot: replacementRecord as unknown as Record<string, unknown>,
+        });
+      }
+
+      const correction = await insertOperationalRecordCorrection(client, {
+        recordType: "ATTENDANCE",
+        originalRecordId: id,
+        correctionType: input.correctionType,
+        replacementRecordId: replacementRecord ? replacementRecord.id : null,
+        authorizedByOwnerId: actor.ownerUserId,
+        reason: trimmedReason,
+        idempotencyKey: trimmedKey,
+      });
+
+      const updatedOriginal = (await findAttendanceById(client, id))!;
+      await insertOperationalHistory(client, {
+        recordType: "ATTENDANCE",
+        recordId: id,
+        action: input.correctionType === "VOID" ? "VOIDED" : "CORRECTED",
+        fromStatus: "APPROVED",
+        toStatus: "APPROVED",
+        actorUserId: actor.ownerUserId,
+        reason: `${correction.correctionNumber}: ${trimmedReason}`,
+        snapshot: updatedOriginal as unknown as Record<string, unknown>,
+      });
+
+      await insertAuthAuditLog(client, {
+        userId: actor.ownerUserId,
+        action: "CORRECT_APPROVED_ATTENDANCE",
+        entityType: "ATTENDANCE",
+        entityId: String(id),
+        details: {
+          correctionNumber: correction.correctionNumber,
+          correctionType: input.correctionType,
+          replacementRecordId: replacementRecord?.id ?? null,
+          reason: trimmedReason,
+        },
+        ipAddress: actor.ipAddress,
+      });
+
+      const responsePayload: CorrectApprovedAttendanceResult = {
+        correction,
+        originalAttendance: updatedOriginal,
+        replacementAttendance: replacementRecord,
+        replayed: false,
+      };
+
+      await insertIdempotencyRecord(client, {
+        idempotencyKey: trimmedKey,
+        operationType: "CORRECT_OPERATIONAL_RECORD",
+        requestHash: reqHash,
+        responseStatus: 201,
+        responsePayload,
+        actorUserId: actor.ownerUserId,
+      });
+
+      await client.query("COMMIT");
+      inTx = false;
+      return responsePayload;
     } catch (err) {
       if (inTx) await client.query("ROLLBACK").catch(() => {});
       throw err;

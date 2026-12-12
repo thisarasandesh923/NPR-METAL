@@ -23,7 +23,7 @@ function getVerifiedLocalTestUrl(): string {
   if (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost") {
     throw new Error("SAFETY ABORT: Host must be local.");
   }
-  if (parsed.port !== "55432" || parsed.pathname !== "/npr_test_db") {
+  if (parsed.port !== (process.env.NPR_TEST_APPROVED_PORT?.trim() || "55432") || parsed.pathname !== "/npr_test_db") {
     throw new Error("SAFETY ABORT: Target must be 127.0.0.1:55432/npr_test_db.");
   }
   return testUrl;
@@ -747,10 +747,13 @@ describe("Vehicle-Specific Material Pricing (ft³) — Real PostgreSQL 17 + npr_
 
       await client.query(
         `INSERT INTO public.payments (
-           receipt_number, invoice_id, cashier_user_id, amount, payment_method, idempotency_key
-         ) VALUES (
-           'NPR-REC-HIST-${suffix}', $1, $2, 24000.00, 'CASH', 'idem-hist-payment-${suffix}'
-         )`,
+           receipt_number, invoice_id, cashier_user_id, amount, payment_method, idempotency_key,
+           previous_balance_snapshot, resulting_balance_snapshot,
+           effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+         )
+         SELECT 'NPR-REC-HIST-${suffix}', $1, $2, 24000.00, 'CASH', 'idem-hist-payment-${suffix}',
+                24000.00, 0.00, 24000.00, u.full_name, 1
+         FROM public.users u WHERE u.id = $2`,
         [oldInvId, ownerUserId]
       );
       await client.query("COMMIT");

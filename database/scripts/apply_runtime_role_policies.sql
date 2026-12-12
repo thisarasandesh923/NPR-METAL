@@ -145,13 +145,14 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM npr_app_user
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM npr_app_user;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM npr_app_user;
 
--- 2. Minimal Sequence Access (Strictly tables with INSERT privilege; excludes materials_id_seq & pgmigrations_id_seq)
+-- 2. Minimal Sequence Access (Strictly tables with INSERT privilege; excludes pgmigrations_id_seq)
 GRANT USAGE, SELECT ON SEQUENCE
     invoice_number_seq,
     receipt_number_seq,
     adjustment_number_seq,
     credit_note_number_seq,
     customers_id_seq,
+    materials_id_seq,
     material_price_history_id_seq,
     invoices_id_seq,
     invoice_items_id_seq,
@@ -171,7 +172,7 @@ GRANT UPDATE (ip_address, user_agent, expires_at) ON user_sessions TO npr_app_us
 GRANT SELECT, INSERT ON customers TO npr_app_user;
 GRANT UPDATE (name, phone, location, notes, updated_at) ON customers TO npr_app_user;
 
-GRANT SELECT ON materials TO npr_app_user;
+GRANT SELECT, INSERT ON materials TO npr_app_user;
 GRANT UPDATE (name, current_unit_price, is_active, updated_at) ON materials TO npr_app_user;
 DO $$
 BEGIN
@@ -180,6 +181,16 @@ BEGIN
         WHERE table_schema = 'public' AND table_name = 'materials' AND column_name = 'version'
     ) THEN
         GRANT UPDATE (version) ON materials TO npr_app_user;
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'materials' AND column_name = 'fixed_price_initialized'
+    ) THEN
+        GRANT UPDATE (
+            fixed_price_initialized,
+            fixed_price_initialized_by_user_id,
+            fixed_price_initialized_at
+        ) ON materials TO npr_app_user;
     END IF;
 END
 $$;
@@ -204,9 +215,19 @@ TO npr_app_user;
 
 -- 5. Operation-Scoped Row-Level Security Policies (Compatible with NOBYPASSRLS)
 DROP POLICY IF EXISTS app_users_select ON users;
+DROP POLICY IF EXISTS app_users_insert_cashier ON users;
 DROP POLICY IF EXISTS app_users_update ON users;
 CREATE POLICY app_users_select ON users FOR SELECT TO npr_app_user USING (true);
 CREATE POLICY app_users_update ON users FOR UPDATE TO npr_app_user USING (true) WITH CHECK (true);
+
+DO $$
+BEGIN
+    IF to_regprocedure('public.create_cashier_account(uuid, character varying, character varying, character varying, boolean)') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.create_cashier_account(UUID, VARCHAR, VARCHAR, VARCHAR, BOOLEAN) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION public.create_cashier_account(UUID, VARCHAR, VARCHAR, VARCHAR, BOOLEAN) TO npr_app_user;
+    END IF;
+END
+$$;
 
 DROP POLICY IF EXISTS app_sessions_select ON user_sessions;
 DROP POLICY IF EXISTS app_sessions_insert ON user_sessions;
@@ -225,9 +246,42 @@ CREATE POLICY app_customers_insert ON customers FOR INSERT TO npr_app_user WITH 
 CREATE POLICY app_customers_update ON customers FOR UPDATE TO npr_app_user USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS app_materials_select ON materials;
+DROP POLICY IF EXISTS app_materials_insert ON materials;
 DROP POLICY IF EXISTS app_materials_update ON materials;
 CREATE POLICY app_materials_select ON materials FOR SELECT TO npr_app_user USING (true);
-CREATE POLICY app_materials_update ON materials FOR UPDATE TO npr_app_user USING (true) WITH CHECK (true);
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'materials' AND column_name = 'pricing_type'
+    ) THEN
+        IF to_regprocedure('enforce_fixed_material_security()') IS NOT NULL THEN
+            REVOKE ALL ON FUNCTION enforce_fixed_material_security() FROM npr_app_user;
+        END IF;
+
+        CREATE POLICY app_materials_insert ON materials
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                pricing_type = 'VARIABLE'
+                AND fixed_price_initialized = false
+            );
+
+        CREATE POLICY app_materials_update ON materials
+            FOR UPDATE TO npr_app_user
+            USING (true)
+            WITH CHECK (
+                fixed_price_initialized = false
+                OR EXISTS (
+                    SELECT 1 FROM users u
+                    WHERE u.id = fixed_price_initialized_by_user_id
+                )
+            );
+    ELSE
+        CREATE POLICY app_materials_insert ON materials FOR INSERT TO npr_app_user WITH CHECK (true);
+        CREATE POLICY app_materials_update ON materials FOR UPDATE TO npr_app_user USING (true) WITH CHECK (true);
+    END IF;
+END
+$$;
 
 DROP POLICY IF EXISTS app_price_history_select ON material_price_history;
 DROP POLICY IF EXISTS app_price_history_insert ON material_price_history;
@@ -473,9 +527,16 @@ BEGIN
 END
 $$;
 
--- 7. Conditional Grants & RLS Policies for Migration 015 Objects (Vehicle-based ft³ Pricing)
+-- 7. Conditional Grants & RLS Policies for Migration 015 / 021 / 022 Objects (Vehicle Pricing, Per-Load Governance & Per-Item Vehicles)
 DO $$
 BEGIN
+    IF to_regprocedure('enforce_material_vehicle_price_basis()') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION enforce_material_vehicle_price_basis() FROM npr_app_user;
+    END IF;
+    IF to_regprocedure('enforce_invoice_item_pricing_integrity()') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION enforce_invoice_item_pricing_integrity() FROM npr_app_user;
+    END IF;
+
     IF to_regclass('public.material_vehicle_prices') IS NOT NULL THEN
         GRANT USAGE, SELECT ON SEQUENCE
             material_vehicle_prices_id_seq,
@@ -507,6 +568,234 @@ BEGIN
                 EXISTS (
                     SELECT 1 FROM users u
                     WHERE u.id = changed_by_user_id AND u.role IN ('OWNER', 'CASHIER') AND u.is_active = true
+                )
+            );
+    END IF;
+END
+$$;
+
+-- 8. Conditional Grants & RLS Policies for Migration 024 Objects (Payment Intents & Collection Batches)
+DO $$
+BEGIN
+    IF to_regprocedure('public.validate_planned_allocations_jsonb(JSONB, VARCHAR, NUMERIC, BIGINT)') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.validate_planned_allocations_jsonb(JSONB, VARCHAR, NUMERIC, BIGINT) FROM npr_app_user;
+    END IF;
+    IF to_regprocedure('public.enforce_payment_intent_lifecycle()') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.enforce_payment_intent_lifecycle() FROM npr_app_user;
+    END IF;
+    IF to_regprocedure('public.enforce_collection_batch_before_insert()') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.enforce_collection_batch_before_insert() FROM npr_app_user;
+    END IF;
+    IF to_regprocedure('public.enforce_payment_batch_child_guard()') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.enforce_payment_batch_child_guard() FROM npr_app_user;
+    END IF;
+    IF to_regprocedure('public.verify_collection_batch_on_commit()') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.verify_collection_batch_on_commit() FROM npr_app_user;
+    END IF;
+    IF to_regprocedure('public.verify_payment_intent_committed_on_commit()') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.verify_payment_intent_committed_on_commit() FROM npr_app_user;
+    END IF;
+
+    IF to_regclass('public.payment_intents') IS NOT NULL AND to_regclass('public.collection_batches') IS NOT NULL THEN
+        IF to_regprocedure('public.format_collection_number(BIGINT)') IS NOT NULL THEN
+            GRANT EXECUTE ON FUNCTION public.format_collection_number(BIGINT) TO npr_app_user;
+        END IF;
+
+        GRANT SELECT, INSERT, UPDATE ON TABLE public.payment_intents TO npr_app_user;
+        GRANT SELECT, INSERT ON TABLE public.collection_batches TO npr_app_user;
+        GRANT USAGE, SELECT ON SEQUENCE public.collection_number_seq, public.collection_batches_id_seq TO npr_app_user;
+
+        DROP POLICY IF EXISTS app_payment_intents_select ON public.payment_intents;
+        DROP POLICY IF EXISTS app_payment_intents_insert ON public.payment_intents;
+        DROP POLICY IF EXISTS app_payment_intents_update ON public.payment_intents;
+        CREATE POLICY app_payment_intents_select ON public.payment_intents
+            FOR SELECT TO npr_app_user USING (true);
+        CREATE POLICY app_payment_intents_insert ON public.payment_intents
+            FOR INSERT TO npr_app_user WITH CHECK (status = 'DRAFT');
+        CREATE POLICY app_payment_intents_update ON public.payment_intents
+            FOR UPDATE TO npr_app_user
+            USING (true)
+            WITH CHECK (status IN ('DRAFT', 'READY', 'COMMITTED', 'CANCELLED'));
+
+        DROP POLICY IF EXISTS app_collection_batches_select ON public.collection_batches;
+        DROP POLICY IF EXISTS app_collection_batches_insert ON public.collection_batches;
+        CREATE POLICY app_collection_batches_select ON public.collection_batches
+            FOR SELECT TO npr_app_user USING (true);
+        CREATE POLICY app_collection_batches_insert ON public.collection_batches
+            FOR INSERT TO npr_app_user WITH CHECK (true);
+    END IF;
+END
+$$;
+
+-- 9. Conditional Grants & RLS Policies for Migration 025 Objects (Invoice Issuance Intents & Guards)
+DO $$
+DECLARE
+    v_fn TEXT;
+BEGIN
+    FOREACH v_fn IN ARRAY ARRAY[
+        'public.enforce_payment_intent_initial_hash()',
+        'public.enforce_payment_intent_terminal_guard()',
+        'public.validate_issuance_decimal(JSONB, INTEGER, NUMERIC, NUMERIC, TEXT)',
+        'public.validate_issuance_customer_payload(BIGINT, JSONB)',
+        'public.validate_invoice_issuance_payload_jsonb(JSONB, NUMERIC)',
+        'public.enforce_invoice_issuance_intent_lifecycle()',
+        'public.enforce_invoice_issuance_link()',
+        'public.enforce_issuance_initial_payment()',
+        'public.verify_invoice_issuance_commit()',
+        'public.verify_invoice_linked_issuance_intent()',
+        'public.enforce_collection_expected_balance()',
+        'public.verify_issuance_authoritative_prices()',
+        'public.enforce_ready_supersession_safety()',
+        'public.enforce_customer_issuance_provenance()',
+        'public.enforce_invoice_customer_provenance()',
+        'public.verify_customer_issuance_commit()',
+        'public.enforce_issuance_same_tx_correction_guard()'
+    ]
+    LOOP
+        IF to_regprocedure(v_fn) IS NOT NULL THEN
+            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM npr_app_user', v_fn);
+        END IF;
+    END LOOP;
+
+    IF to_regclass('public.tx_issuance_commit_guards') IS NOT NULL THEN
+        REVOKE ALL ON TABLE public.tx_issuance_commit_guards FROM PUBLIC, anon, authenticated, npr_app_user;
+    END IF;
+
+    IF to_regclass('public.invoice_issuance_intents') IS NOT NULL THEN
+        REVOKE ALL ON TABLE public.invoice_issuance_intents FROM npr_app_user;
+        GRANT SELECT, INSERT, UPDATE ON TABLE public.invoice_issuance_intents TO npr_app_user;
+        REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.invoice_issuance_intents FROM npr_app_user;
+
+        DROP POLICY IF EXISTS issuance_intents_runtime_select ON public.invoice_issuance_intents;
+        DROP POLICY IF EXISTS issuance_intents_runtime_insert ON public.invoice_issuance_intents;
+        DROP POLICY IF EXISTS issuance_intents_runtime_update ON public.invoice_issuance_intents;
+
+        CREATE POLICY issuance_intents_runtime_select ON public.invoice_issuance_intents
+            FOR SELECT TO npr_app_user USING (true);
+        CREATE POLICY issuance_intents_runtime_insert ON public.invoice_issuance_intents
+            FOR INSERT TO npr_app_user WITH CHECK (status = 'DRAFT');
+        CREATE POLICY issuance_intents_runtime_update ON public.invoice_issuance_intents
+            FOR UPDATE TO npr_app_user
+            USING (true)
+            WITH CHECK (status IN ('DRAFT', 'READY', 'COMMITTED', 'CANCELLED'));
+    END IF;
+END
+$$;
+
+-- 10. Conditional Grants & RLS Policies for Migration 026 Objects (Stage 09 Financial Corrections)
+DO $$
+DECLARE
+    v_fn TEXT;
+BEGIN
+    FOREACH v_fn IN ARRAY ARRAY[
+        'public.enforce_invoice_replacement_link()',
+        'public.enforce_intent_replacement_link()',
+        'public.enforce_expense_adjustment_bounds()',
+        'public.enforce_worker_advance_adjustment_bounds()'
+    ]
+    LOOP
+        IF to_regprocedure(v_fn) IS NOT NULL THEN
+            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM npr_app_user', v_fn);
+        END IF;
+    END LOOP;
+
+    IF to_regclass('public.operational_expense_adjustments') IS NOT NULL
+       AND to_regclass('public.worker_advance_adjustments') IS NOT NULL THEN
+        GRANT USAGE, SELECT ON SEQUENCE
+            public.expense_adjustment_number_seq,
+            public.operational_expense_adjustments_id_seq,
+            public.advance_adjustment_number_seq,
+            public.worker_advance_adjustments_id_seq
+        TO npr_app_user;
+
+        GRANT SELECT, INSERT ON TABLE
+            public.operational_expense_adjustments,
+            public.worker_advance_adjustments
+        TO npr_app_user;
+
+        DROP POLICY IF EXISTS app_expense_adjustments_select ON public.operational_expense_adjustments;
+        DROP POLICY IF EXISTS app_expense_adjustments_insert ON public.operational_expense_adjustments;
+        CREATE POLICY app_expense_adjustments_select
+            ON public.operational_expense_adjustments
+            FOR SELECT TO npr_app_user
+            USING (true);
+        CREATE POLICY app_expense_adjustments_insert
+            ON public.operational_expense_adjustments
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                EXISTS (
+                    SELECT 1 FROM public.users u
+                    WHERE u.id = authorized_by_owner_id
+                      AND u.role = 'OWNER'
+                      AND u.is_active = true
+                )
+            );
+
+        DROP POLICY IF EXISTS app_worker_advance_adjustments_select ON public.worker_advance_adjustments;
+        DROP POLICY IF EXISTS app_worker_advance_adjustments_insert ON public.worker_advance_adjustments;
+        CREATE POLICY app_worker_advance_adjustments_select
+            ON public.worker_advance_adjustments
+            FOR SELECT TO npr_app_user
+            USING (true);
+        CREATE POLICY app_worker_advance_adjustments_insert
+            ON public.worker_advance_adjustments
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                EXISTS (
+                    SELECT 1 FROM public.users u
+                    WHERE u.id = authorized_by_owner_id
+                      AND u.role = 'OWNER'
+                      AND u.is_active = true
+                )
+            );
+    END IF;
+END
+$$;
+
+-- =============================================================================
+-- 11. Conditional Grants & RLS Policies for Migration 027 Objects
+-- =============================================================================
+DO $$
+DECLARE
+    v_role TEXT;
+BEGIN
+    FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated']
+    LOOP
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+            IF to_regclass('public.operational_record_corrections') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON TABLE public.operational_record_corrections FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON SEQUENCE public.operational_record_correction_seq FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON SEQUENCE public.operational_record_corrections_id_seq FROM %I', v_role);
+            END IF;
+            IF to_regprocedure('public.enforce_operational_record_correction()') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON FUNCTION public.enforce_operational_record_correction() FROM %I', v_role);
+            END IF;
+        END IF;
+    END LOOP;
+
+    IF to_regclass('public.operational_record_corrections') IS NOT NULL THEN
+        GRANT USAGE, SELECT ON SEQUENCE
+            public.operational_record_correction_seq,
+            public.operational_record_corrections_id_seq
+        TO npr_app_user;
+
+        GRANT SELECT, INSERT ON TABLE public.operational_record_corrections TO npr_app_user;
+
+        DROP POLICY IF EXISTS app_operational_record_corrections_select ON public.operational_record_corrections;
+        DROP POLICY IF EXISTS app_operational_record_corrections_insert ON public.operational_record_corrections;
+        CREATE POLICY app_operational_record_corrections_select
+            ON public.operational_record_corrections
+            FOR SELECT TO npr_app_user
+            USING (true);
+        CREATE POLICY app_operational_record_corrections_insert
+            ON public.operational_record_corrections
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                EXISTS (
+                    SELECT 1 FROM public.users u
+                    WHERE u.id = authorized_by_owner_id
+                      AND u.role = 'OWNER'
+                      AND u.is_active = true
                 )
             );
     END IF;

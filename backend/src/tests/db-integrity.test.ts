@@ -36,7 +36,7 @@ function getVerifiedLocalTestUrl(): string {
     );
   }
 
-  if (parsed.port !== "55432") {
+  if (parsed.port !== (process.env.NPR_TEST_APPROVED_PORT?.trim() || "55432")) {
     throw new Error(
       `SAFETY ABORT: Port "${parsed.port}" is not the isolated test port 55432.`
     );
@@ -549,15 +549,64 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
       }
     }
 
+    async function insertTestPayment(
+      db: pg.Pool | pg.PoolClient,
+      invoiceId: string | number,
+      cashierId: string,
+      amount: string,
+      idempotencyKey: string,
+      createdAt?: string
+    ): Promise<{ id: string; receipt_number: string }> {
+      const bRes = await db.query<{
+        effective_total: string;
+        remaining: string;
+        actor_name: string;
+      }>(
+        `SELECT
+           COALESCE(ilv.effective_grand_total, i.grand_total)::NUMERIC(12, 2)::text AS effective_total,
+           COALESCE(ilv.balance_due, i.grand_total)::NUMERIC(12, 2)::text AS remaining,
+           (SELECT full_name FROM public.users WHERE id = $2) AS actor_name
+         FROM public.invoices i
+         LEFT JOIN public.invoice_ledger_view ilv ON ilv.invoice_id = i.id
+         WHERE i.id = $1`,
+        [invoiceId, cashierId]
+      );
+      const b = bRes.rows[0];
+      const prevCents = Math.round(Number(b.remaining) * 100);
+      const amtCents = Math.round(Number(amount) * 100);
+      const resCents = prevCents - amtCents;
+      const resulting = `${Math.floor(resCents / 100)}.${String(Math.abs(resCents % 100)).padStart(2, "0")}`;
+
+      if (createdAt) {
+        const res = await db.query<{ id: string; receipt_number: string }>(
+          `INSERT INTO payments (
+             invoice_id, cashier_user_id, amount, idempotency_key, created_at,
+             previous_balance_snapshot, resulting_balance_snapshot,
+             effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+           ) VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7, $8, $9, 1)
+           RETURNING id, receipt_number`,
+          [invoiceId, cashierId, amount, idempotencyKey, createdAt, b.remaining, resulting, b.effective_total, b.actor_name]
+        );
+        return res.rows[0];
+      }
+      const res = await db.query<{ id: string; receipt_number: string }>(
+        `INSERT INTO payments (
+           invoice_id, cashier_user_id, amount, idempotency_key,
+           previous_balance_snapshot, resulting_balance_snapshot,
+           effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1)
+         RETURNING id, receipt_number`,
+        [invoiceId, cashierId, amount, idempotencyKey, b.remaining, resulting, b.effective_total, b.actor_name]
+      );
+      return res.rows[0];
+    }
+
     it("1, 2, 3, 4 & 9. Partial, full, invalid zero/negative, overpayment, and append-only enforcement", async () => {
       const invId = await createInvoiceOf100k();
 
       // 1. Valid partial payment
-      const p1 = await adminPool.query<{ id: string }>(
-        `INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key)
-         VALUES ($1, $2, 40000.00, $3) RETURNING id`,
-        [invId, cashier1Id, randomUUID()]
-      );
+      const p1Row = await insertTestPayment(adminPool, invId, cashier1Id, "40000.00", randomUUID());
+      const p1 = { rows: [p1Row] };
 
       let ledger = await adminPool.query<{ effective_paid: string; balance_due: string; payment_status: string }>(
         "SELECT effective_paid, balance_due, payment_status FROM invoice_ledger_view WHERE invoice_id = $1",
@@ -571,7 +620,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
       await assert.rejects(
         () =>
           adminPool.query(
-            "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 0.00, $3)",
+            `INSERT INTO payments (
+               invoice_id, cashier_user_id, amount, idempotency_key,
+               previous_balance_snapshot, resulting_balance_snapshot,
+               effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+             )
+             SELECT $1, $2, 0.00, $3, 60000.00, 60000.00, 100000.00, u.full_name, 1
+             FROM users u WHERE u.id = $2`,
             [invId, cashier1Id, randomUUID()]
           ),
         /payments_amount_check/i
@@ -579,7 +634,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
       await assert.rejects(
         () =>
           adminPool.query(
-            "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, -100.00, $3)",
+            `INSERT INTO payments (
+               invoice_id, cashier_user_id, amount, idempotency_key,
+               previous_balance_snapshot, resulting_balance_snapshot,
+               effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+             )
+             SELECT $1, $2, -100.00, $3, 60000.00, 60100.00, 100000.00, u.full_name, 1
+             FROM users u WHERE u.id = $2`,
             [invId, cashier1Id, randomUUID()]
           ),
         /payments_amount_check/i
@@ -589,17 +650,20 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
       await assert.rejects(
         () =>
           adminPool.query(
-            "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 60000.01, $3)",
+            `INSERT INTO payments (
+               invoice_id, cashier_user_id, amount, idempotency_key,
+               previous_balance_snapshot, resulting_balance_snapshot,
+               effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+             )
+             SELECT $1, $2, 60000.01, $3, 60000.00, -0.01, 100000.00, u.full_name, 1
+             FROM users u WHERE u.id = $2`,
             [invId, cashier1Id, randomUUID()]
           ),
         /exceeds effective outstanding balance/i
       );
 
       // 2. Valid full payment for remaining 60,000
-      await adminPool.query(
-        "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 60000.00, $3)",
-        [invId, cashier2Id, randomUUID()]
-      );
+      await insertTestPayment(adminPool, invId, cashier2Id, "60000.00", randomUUID());
 
       ledger = await adminPool.query(
         "SELECT effective_paid, balance_due, payment_status FROM invoice_ledger_view WHERE invoice_id = $1",
@@ -629,7 +693,14 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
           await client.query("BEGIN");
           await client.query("SELECT id FROM invoices WHERE id = $1 FOR UPDATE", [invId]);
           const res = await client.query<{ id: string }>(
-            "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, $3, $4) RETURNING id",
+            `INSERT INTO payments (
+               invoice_id, cashier_user_id, amount, idempotency_key,
+               previous_balance_snapshot, resulting_balance_snapshot,
+               effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+             )
+             SELECT $1, $2, $3, $4, 100000.00, 40000.00, 100000.00, u.full_name, 1
+             FROM users u WHERE u.id = $2
+             RETURNING id`,
             [invId, cashierId, amount, randomUUID()]
           );
           await client.query("COMMIT");
@@ -695,10 +766,11 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
             return { status: rec.response_status, body: rec.response_payload, replayed: true };
           }
 
-          const pay = await client.query<{ id: string; receipt_number: string }>(
-            "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, $3, $4) RETURNING id, receipt_number",
-            [invId, cashier1Id, amount, idempotencyKey]
-          );
+          const pay = {
+            rows: [
+              await insertTestPayment(client, invId, cashier1Id, amount, idempotencyKey),
+            ],
+          };
           const responseBody = { paymentId: pay.rows[0].id, receiptNumber: pay.rows[0].receipt_number, amount };
           await client.query(
             `INSERT INTO idempotency_records (idempotency_key, operation_type, request_hash, actor_user_id, response_status, response_payload)
@@ -742,7 +814,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
       await assert.rejects(
         () =>
           adminPool.query(
-            "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 10000.00, $3)",
+            `INSERT INTO payments (
+               invoice_id, cashier_user_id, amount, idempotency_key,
+               previous_balance_snapshot, resulting_balance_snapshot,
+               effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+             )
+             SELECT $1, $2, 10000.00, $3, 75000.00, 65000.00, 100000.00, u.full_name, 1
+             FROM users u WHERE u.id = $2`,
             [invId, cashier1Id, key]
           ),
         /duplicate key value violates unique constraint/i
@@ -816,8 +894,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
       // Scenario A (Day 1 = 2026-06-01): Cash receipt without adjustments
       const p1 = (
         await adminPool.query<{ id: string }>(
-          `INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key, created_at)
-           VALUES ($1, $2, 100000.00, $3, '2026-06-01T10:00:00+05:30') RETURNING id`,
+          `INSERT INTO payments (
+             invoice_id, cashier_user_id, amount, idempotency_key, created_at,
+             previous_balance_snapshot, resulting_balance_snapshot,
+             effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+           )
+           SELECT $1, $2, 100000.00, $3, '2026-06-01T10:00:00+05:30', 100000.00, 0.00, 100000.00, u.full_name, 1
+           FROM users u WHERE u.id = $2 RETURNING id`,
           [inv1, c1, randomUUID()]
         )
       ).rows[0].id;
@@ -826,8 +909,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
       const inv2 = await issue100k("Reversal Only Co", c1);
       const p2 = (
         await adminPool.query<{ id: string }>(
-          `INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key, created_at)
-           VALUES ($1, $2, 50000.00, $3, '2026-06-02T09:00:00+05:30') RETURNING id`,
+          `INSERT INTO payments (
+             invoice_id, cashier_user_id, amount, idempotency_key, created_at,
+             previous_balance_snapshot, resulting_balance_snapshot,
+             effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+           )
+           SELECT $1, $2, 50000.00, $3, '2026-06-02T09:00:00+05:30', 100000.00, 50000.00, 100000.00, u.full_name, 1
+           FROM users u WHERE u.id = $2 RETURNING id`,
           [inv2, c1, randomUUID()]
         )
       ).rows[0].id;
@@ -1009,7 +1097,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
           [invId]
         );
         const p = await client.query<{ id: string }>(
-          "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 100000.00, $3) RETURNING id",
+          `INSERT INTO payments (
+             invoice_id, cashier_user_id, amount, idempotency_key,
+             previous_balance_snapshot, resulting_balance_snapshot,
+             effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+           )
+           SELECT $1, $2, 100000.00, $3, 100000.00, 0.00, 100000.00, u.full_name, 1
+           FROM users u WHERE u.id = $2 RETURNING id`,
           [invId, cashier1Id, randomUUID()]
         );
         payId = p.rows[0].id;
@@ -1084,7 +1178,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
           [invId]
         );
         const p = await client.query<{ id: string }>(
-          "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 80000.00, $3) RETURNING id",
+          `INSERT INTO payments (
+             invoice_id, cashier_user_id, amount, idempotency_key,
+             previous_balance_snapshot, resulting_balance_snapshot,
+             effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+           )
+           SELECT $1, $2, 80000.00, $3, 100000.00, 20000.00, 100000.00, u.full_name, 1
+           FROM users u WHERE u.id = $2 RETURNING id`,
           [invId, cashier1Id, randomUUID()]
         );
         payId = p.rows[0].id;
@@ -1178,7 +1278,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
           inv2Id,
         ]);
         const p2 = await c3.query<{ id: string }>(
-          "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 10000.00, $3) RETURNING id",
+          `INSERT INTO payments (
+             invoice_id, cashier_user_id, amount, idempotency_key,
+             previous_balance_snapshot, resulting_balance_snapshot,
+             effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+           )
+           SELECT $1, $2, 10000.00, $3, 20000.00, 10000.00, 20000.00, u.full_name, 1
+           FROM users u WHERE u.id = $2 RETURNING id`,
           [inv2Id, cashier1Id, randomUUID()]
         );
         pay2Id = p2.rows[0].id;
@@ -1265,8 +1371,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
         );
         // Payment recorded at 18:25 UTC on 2026-07-10 -> 23:55 Colombo time on 2026-07-10
         const p = await client.query<{ id: string }>(
-          `INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key, created_at)
-           VALUES ($1, $2, 100000.00, $3, '2026-07-10T18:25:00Z') RETURNING id`,
+          `INSERT INTO payments (
+             invoice_id, cashier_user_id, amount, idempotency_key, created_at,
+             previous_balance_snapshot, resulting_balance_snapshot,
+             effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+           )
+           SELECT $1, $2, 100000.00, $3, '2026-07-10T18:25:00Z', 100000.00, 0.00, 100000.00, u.full_name, 1
+           FROM users u WHERE u.id = $2 RETURNING id`,
           [invId, cashier1Id, randomUUID()]
         );
         payId = p.rows[0].id;
@@ -1390,15 +1501,31 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
         /permission denied for table invoices/i
       );
 
-      // 5. Trigger rejects CASHIER ID attempting owner-only actions
+      // 5. Active CASHIER is permitted in material_price_history (Migration 010/011),
+      // while non-existent/tampered user IDs and UPDATE/DELETE mutations remain blocked
+      const cashierHistIns = await appUserPool!.query<{ id: string }>(
+        `INSERT INTO material_price_history (material_id, old_price, new_price, changed_by_user_id, reason)
+         VALUES ($1, 10000.00, 10500.00, $2, 'Authorized cashier price adjustment test')
+         RETURNING id`,
+        [mat34Id, cashier1Id]
+      );
+      assert.ok(cashierHistIns.rows[0]?.id);
+      await assert.rejects(
+        () =>
+          appUserPool!.query(
+            "DELETE FROM material_price_history WHERE id = $1",
+            [cashierHistIns.rows[0].id]
+          ),
+        /permission denied for table material_price_history|strictly append-only/i
+      );
       await assert.rejects(
         () =>
           appUserPool!.query(
             `INSERT INTO material_price_history (material_id, old_price, new_price, changed_by_user_id, reason)
-             VALUES ($1, 10000.00, 12000.00, $2, 'Unauthorized cashier price change attempt')`,
-            [mat34Id, cashier1Id]
+             VALUES ($1, 10000.00, 12000.00, $2, 'Tampered unknown authorizer test')`,
+            [mat34Id, randomUUID()]
           ),
-        /Only active OWNER accounts are permitted/i
+        /row-level security policy|Only active OWNER or CASHIER accounts are permitted/i
       );
 
       // Verify runtime role cannot mutate column outside GRANT (e.g. customer_name_snapshot on invoices)
@@ -1431,7 +1558,13 @@ describe("NPR Metal Crusher — PostgreSQL Schema & Financial Integrity Suite", 
           [appInvId]
         );
         const payRes = await client.query<{ id: string }>(
-          "INSERT INTO payments (invoice_id, cashier_user_id, amount, idempotency_key) VALUES ($1, $2, 10000.00, $3) RETURNING id",
+          `INSERT INTO payments (
+             invoice_id, cashier_user_id, amount, idempotency_key,
+             previous_balance_snapshot, resulting_balance_snapshot,
+             effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+           )
+           SELECT $1, $2, 10000.00, $3, 10000.00, 0.00, 10000.00, u.full_name, 1
+           FROM users u WHERE u.id = $2 RETURNING id`,
           [appInvId, cashier1Id, randomUUID()]
         );
         appPayId = payRes.rows[0].id;

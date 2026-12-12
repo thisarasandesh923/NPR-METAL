@@ -1,4 +1,8 @@
-import type { OperationalApprovalStatus } from "../approvals/approvals.repository.js";
+import type {
+  OperationalApprovalStatus,
+  OperationalCorrectionType,
+  OperationalRecordCorrectionDto,
+} from "../approvals/approvals.repository.js";
 
 export interface MachineDto {
   id: number;
@@ -38,6 +42,11 @@ export interface MachineWorkLogDto {
   reviewedAt: string | null;
   reviewReason: string | null;
   updatedAt: string;
+  isSuperseded?: boolean;
+  correctionNumber?: string | null;
+  correctionType?: OperationalCorrectionType | null;
+  correctionReason?: string | null;
+  replacementRecordId?: number | null;
 }
 
 export interface MachineWorkLogInput {
@@ -51,5 +60,19 @@ export interface MachineWorkLogInput {
   downtimeReason?: string | null;
   scheduledHours?: string | number | null;
   remarks?: string | null;
+}
+
+export interface CorrectApprovedMachineLogInput {
+  correctionType: OperationalCorrectionType;
+  reason: string;
+  idempotencyKey: string;
+  replacement?: MachineWorkLogInput;
+}
+
+export interface CorrectApprovedMachineLogResult {
+  correction: OperationalRecordCorrectionDto;
+  originalMachineLog: MachineWorkLogDto;
+  replacementMachineLog: MachineWorkLogDto | null;
+  replayed: boolean;
 }
 

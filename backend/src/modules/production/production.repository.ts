@@ -1,5 +1,8 @@
 import type { Pool, PoolClient } from "pg";
-import type { OperationalApprovalStatus } from "../approvals/approvals.repository.js";
+import type {
+  OperationalApprovalStatus,
+  OperationalCorrectionType,
+} from "../approvals/approvals.repository.js";
 import type { ProductionLogDto } from "./production.types.js";
 
 export type DbClient = Pool | PoolClient;
@@ -28,6 +31,10 @@ interface ProductionLogRow {
   reviewed_at: Date | null;
   review_reason: string | null;
   updated_at: Date;
+  correction_number?: string | null;
+  correction_type?: OperationalCorrectionType | null;
+  correction_reason?: string | null;
+  replacement_record_id?: string | number | null;
 }
 
 function toDateOnly(v: Date | string): string {
@@ -60,6 +67,14 @@ function mapRow(row: ProductionLogRow): ProductionLogDto {
     reviewedAt: row.reviewed_at ? row.reviewed_at.toISOString() : null,
     reviewReason: row.review_reason,
     updatedAt: row.updated_at.toISOString(),
+    isSuperseded: Boolean(row.correction_number),
+    correctionNumber: row.correction_number ?? null,
+    correctionType: row.correction_type ?? null,
+    correctionReason: row.correction_reason ?? null,
+    replacementRecordId:
+      row.replacement_record_id !== null && row.replacement_record_id !== undefined
+        ? Number(row.replacement_record_id)
+        : null,
   };
 }
 
@@ -112,13 +127,19 @@ export async function listProductionLogs(
        p.unit, p.remarks, p.entered_by_user_id, eu.full_name AS entered_by_name,
        p.approval_status, p.version, p.submitted_at,
        p.reviewed_by_owner_id, ru.full_name AS reviewed_by_name, p.reviewed_at, p.review_reason,
-       p.updated_at
+       p.updated_at,
+       orc.correction_number,
+       orc.correction_type,
+       orc.reason AS correction_reason,
+       orc.replacement_record_id
      FROM public.production_logs p
      JOIN public.materials mat ON mat.id = p.material_id
      LEFT JOIN public.machines m ON m.id = p.machine_id
      LEFT JOIN public.workers w ON w.id = p.operator_worker_id
      JOIN public.users eu ON eu.id = p.entered_by_user_id
      LEFT JOIN public.users ru ON ru.id = p.reviewed_by_owner_id
+     LEFT JOIN public.operational_record_corrections orc
+       ON orc.record_type = 'PRODUCTION_LOG' AND orc.original_record_id = p.id
      ${whereSql}
      ORDER BY p.production_date DESC, p.id DESC
      LIMIT $${params.length}`,
@@ -143,18 +164,61 @@ export async function findProductionLogById(
        p.unit, p.remarks, p.entered_by_user_id, eu.full_name AS entered_by_name,
        p.approval_status, p.version, p.submitted_at,
        p.reviewed_by_owner_id, ru.full_name AS reviewed_by_name, p.reviewed_at, p.review_reason,
-       p.updated_at
+       p.updated_at,
+       orc.correction_number,
+       orc.correction_type,
+       orc.reason AS correction_reason,
+       orc.replacement_record_id
      FROM public.production_logs p
      JOIN public.materials mat ON mat.id = p.material_id
      LEFT JOIN public.machines m ON m.id = p.machine_id
      LEFT JOIN public.workers w ON w.id = p.operator_worker_id
      JOIN public.users eu ON eu.id = p.entered_by_user_id
      LEFT JOIN public.users ru ON ru.id = p.reviewed_by_owner_id
+     LEFT JOIN public.operational_record_corrections orc
+       ON orc.record_type = 'PRODUCTION_LOG' AND orc.original_record_id = p.id
      WHERE p.id = $1
      ${lockClause}`,
     [id]
   );
   return res.rows[0] ? mapRow(res.rows[0]) : null;
+}
+
+export async function findDuplicateActiveProductionLog(
+  client: PoolClient,
+  params: {
+    productionDate: string;
+    materialId: number;
+    machineId: number | null;
+    shiftLabel: string | null;
+    excludeId?: number;
+  }
+): Promise<number | null> {
+  const res = await client.query<{ id: string | number }>(
+    `SELECT p.id
+     FROM public.production_logs p
+     WHERE p.production_date = $1::date
+       AND p.material_id = $2
+       AND COALESCE(p.machine_id, 0) = COALESCE($3::int, 0)
+       AND LOWER(TRIM(COALESCE(p.shift_label, ''))) = LOWER(TRIM(COALESCE($4::text, '')))
+       AND p.approval_status <> 'CANCELLED'
+       AND NOT EXISTS (
+         SELECT 1
+         FROM public.operational_record_corrections orc
+         WHERE orc.record_type = 'PRODUCTION_LOG'
+           AND orc.original_record_id = p.id
+       )
+       AND ($5::bigint IS NULL OR p.id <> $5)
+     LIMIT 1`,
+    [
+      params.productionDate,
+      params.materialId,
+      params.machineId,
+      params.shiftLabel,
+      params.excludeId ?? null,
+    ]
+  );
+  return res.rows[0] ? Number(res.rows[0].id) : null;
 }
 
 export async function insertProductionDraft(

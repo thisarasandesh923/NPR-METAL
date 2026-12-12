@@ -13,12 +13,19 @@
   body {
     min-width: 320px;
     min-height: 100vh;
+    overflow-x: hidden;
   }
 
   button,
   input,
-  select {
+  select,
+  textarea {
     font-family: inherit;
+  }
+
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid #f58220;
+    outline-offset: 2px;
   }
 
   button {
@@ -411,6 +418,9 @@
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
+    box-sizing: border-box !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
   body:not([data-print-format="thermal80"]) .print-thermal-sheet {
@@ -445,5 +455,108 @@
     word-break: break-word;
     overflow-wrap: break-word;
     box-sizing: border-box !important;
+  }
+}
+
+/* ============================================================================
+   Landing Page Industrial Animations & Utilities (prefers-reduced-motion safe)
+   ============================================================================ */
+@keyframes nprFloat {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes nprHeroPan {
+  0%,
+  100% {
+    transform: scale(1.03) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-0.8%, -0.5%, 0);
+  }
+}
+
+.landing-hero-bg {
+  will-change: transform;
+  animation: nprHeroPan 20s ease-in-out infinite;
+}
+
+.landing-material-float {
+  animation: nprFloat 5.5s ease-in-out infinite;
+}
+
+.landing-material-card {
+  transform-style: preserve-3d;
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 320ms ease,
+    border-color 250ms ease;
+}
+
+.landing-material-card:hover {
+  transform: perspective(900px) translateY(-6px) rotateX(1.5deg) rotateY(-1.5deg);
+  box-shadow: 0 22px 44px -14px rgba(9, 37, 71, 0.2), 0 8px 20px -8px rgba(245, 130, 32, 0.25);
+}
+
+.landing-nav-link {
+  position: relative;
+}
+
+.landing-nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 2px;
+  border-radius: 9999px;
+  background-color: #f58220;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 220ms ease;
+}
+
+.landing-nav-link:hover::after,
+.landing-nav-link:focus-visible::after {
+  transform: scaleX(1);
+}
+
+.landing-reveal {
+  opacity: 0;
+  transform: translateY(18px);
+  transition:
+    opacity 550ms ease,
+    transform 550ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.landing-reveal-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-hero-bg,
+  .landing-material-float {
+    animation: none !important;
+  }
+
+  .landing-material-card,
+  .landing-material-card:hover,
+  .landing-reveal,
+  .landing-nav-link::after {
+    transition: none !important;
+    transform: none !important;
+    opacity: 1 !important;
   }
 }

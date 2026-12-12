@@ -208,16 +208,32 @@ describe("Optional Invoice Remarks — Frontend Tests", () => {
       if (u.includes("/api/customers")) {
         return jsonResponse(200, { success: true, data: { customers: [] } });
       }
-      if (u.includes("/api/invoices") && init?.method === "POST") {
+      if (u.endsWith("/api/invoice-intents") && init?.method === "POST") {
         capturedPayload = JSON.parse(init.body as string);
         return jsonResponse(201, {
           success: true,
           data: {
+            recovered: false,
+            intent: { id: "intent-rem", status: "DRAFT", revision: 1, requestHash: "c".repeat(64) },
+          },
+        });
+      }
+      if (u.endsWith("/api/invoice-intents/intent-rem") && init?.method === "PATCH") {
+        return jsonResponse(200, {
+          success: true,
+          data: { id: "intent-rem", status: "READY", revision: 2, requestHash: "c".repeat(64) },
+        });
+      }
+      if (u.endsWith("/api/invoice-intents/intent-rem/submit") && init?.method === "POST") {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            replayed: false,
+            intent: { id: "intent-rem", status: "COMMITTED", revision: 2, requestHash: "c".repeat(64) },
             invoice: {
               ...baseInvoice,
               remarks: capturedPayload.remarks,
             },
-            replayed: false,
           },
         });
       }

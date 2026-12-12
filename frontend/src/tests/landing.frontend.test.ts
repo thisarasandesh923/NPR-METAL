@@ -80,18 +80,26 @@ describe("Landing Page & Dual Login Navigation — Frontend Tests", () => {
     assert.match(text, /Nalaka Ranasinghe/);
     assert.match(text, /Billing & Workshop Management System/);
 
-    // 2. Real Sri Lankan Aggregate Grades (no invented products)
+    // 2. Real Sri Lankan Aggregate Grades (no invented products or unverified codes/prices)
+    assert.match(text, /Our Materials/);
     assert.match(text, /3\/4" Crushed Metal/);
     assert.match(text, /Quarry Dust/);
     assert.match(text, /6×9" Rubble/);
     assert.match(text, /Aggregate Base Coarse/);
+    assert.match(text, /Metal Grey/);
 
-    // 3. Two distinct action entry points exist
+    // 3. Two distinct action entry points + Contact & Developer sections exist
     assert.match(text, /Owner Login/);
     assert.match(text, /කැෂියර් පිවිසුම/);
+    assert.match(text, /Powerful Features for Efficient Operations/);
+    assert.match(text, /Building Stronger Foundations Through Experience and Technology/);
+    assert.match(text, /\+94 77 615 9861/);
+    assert.match(text, /Thisara Sandesh/);
+    assert.ok(container.querySelector('a[href="tel:+94776159861"]'));
+    assert.ok(container.querySelector('a[href="tel:0778790440"]'));
+    assert.ok(container.querySelector('a[href="mailto:thisarasandesh99@gmail.com"]'));
 
-    // 4. Verify absence of invented company addresses, phone numbers or fake statistics
-    assert.doesNotMatch(text, /\+94/);
+    // 4. Verify absence of fake statistics or unverified emails
     assert.doesNotMatch(text, /info@/);
     assert.doesNotMatch(text, /happy customers/i);
     assert.doesNotMatch(text, /500,000 tons/i);

@@ -30,6 +30,12 @@ export function MainLayout({
 }: MainLayoutProps) {
   return (
     <div className="min-h-screen bg-[#f4f7fb] text-slate-900">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-xl focus:bg-[#092547] focus:px-4 focus:py-2.5 focus:text-xs focus:font-bold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       <Sidebar
         open={menuOpen}
         onClose={onCloseMenu}
@@ -40,7 +46,7 @@ export function MainLayout({
         isLoggingOut={isLoggingOut}
         logoutError={logoutError}
       />
-      <main className="min-h-screen lg:ml-[274px]">
+      <main id="main-content" className="min-h-screen overflow-x-hidden lg:ml-[274px]">
         <Header user={user} onOpenMenu={onOpenMenu} currentScreen={currentScreen} />
         {children}
       </main>

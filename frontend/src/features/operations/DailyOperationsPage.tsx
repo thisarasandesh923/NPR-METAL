@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchMaterials } from "../../api/billing.ts";
 import { ApiError } from "../../api/client.ts";
 import {
   cancelAttendanceDraft,
   cancelMachineLogDraft,
   cancelProductionDraft,
+  correctAttendanceRecord,
+  correctMachineLogRecord,
+  correctProductionLogRecord,
   createAttendanceDraft,
   createMachineLogDraft,
   createProductionDraft,
@@ -54,6 +57,8 @@ interface EditableAttendanceRow {
   approvalStatus: OperationalApprovalStatus | "NEW";
   enteredByUserId?: string;
   reviewReason?: string | null;
+  isSuperseded?: boolean;
+  correctionNumber?: string | null;
   dirty: boolean;
   workDate: string;
   workerId: number;
@@ -72,6 +77,8 @@ interface EditableMachineRow {
   approvalStatus: OperationalApprovalStatus | "NEW";
   enteredByUserId?: string;
   reviewReason?: string | null;
+  isSuperseded?: boolean;
+  correctionNumber?: string | null;
   dirty: boolean;
   workDate: string;
   machineId: number;
@@ -92,6 +99,8 @@ interface EditableProductionRow {
   approvalStatus: OperationalApprovalStatus | "NEW";
   enteredByUserId?: string;
   reviewReason?: string | null;
+  isSuperseded?: boolean;
+  correctionNumber?: string | null;
   dirty: boolean;
   productionDate: string;
   materialId: number;
@@ -129,6 +138,36 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
     title: string;
   } | null>(null);
 
+  const [correctionTarget, setCorrectionTarget] = useState<
+    | { recordType: "ATTENDANCE"; row: EditableAttendanceRow; title: string }
+    | { recordType: "MACHINE_LOG"; row: EditableMachineRow; title: string }
+    | { recordType: "PRODUCTION_LOG"; row: EditableProductionRow; title: string }
+    | null
+  >(null);
+  const [correctionType, setCorrectionType] = useState<"VOID" | "REPLACEMENT">("VOID");
+  const [correctionReason, setCorrectionReason] = useState("");
+  const [correctionError, setCorrectionError] = useState<string | null>(null);
+  const [correctionSubmitting, setCorrectionSubmitting] = useState(false);
+  const [correctionIdempotencyKey, setCorrectionIdempotencyKey] = useState("");
+  const correctionSubmittingRef = useRef(false);
+
+  const [repWorkDate, setRepWorkDate] = useState("");
+  const [repWorkerId, setRepWorkerId] = useState<number>(0);
+  const [repMachineId, setRepMachineId] = useState<number>(0);
+  const [repOperatorWorkerId, setRepOperatorWorkerId] = useState<string>("");
+  const [repStartTime, setRepStartTime] = useState("08:00");
+  const [repEndTime, setRepEndTime] = useState("17:00");
+  const [repCrossesMidnight, setRepCrossesMidnight] = useState(false);
+  const [repBreakMinutes, setRepBreakMinutes] = useState(60);
+  const [repOvertimeHours, setRepOvertimeHours] = useState("0.00");
+  const [repDowntimeMinutes, setRepDowntimeMinutes] = useState(0);
+  const [repDowntimeReason, setRepDowntimeReason] = useState("");
+  const [repScheduledHours, setRepScheduledHours] = useState("");
+  const [repMaterialId, setRepMaterialId] = useState<number>(0);
+  const [repShiftLabel, setRepShiftLabel] = useState("");
+  const [repQuantityProduced, setRepQuantityProduced] = useState("");
+  const [repRemarks, setRepRemarks] = useState("");
+
   const hasUnsavedEdits = useMemo(
     () =>
       attRows.some((r) => r.dirty) ||
@@ -157,6 +196,8 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
         approvalStatus: r.approvalStatus,
         enteredByUserId: r.enteredByUserId,
         reviewReason: r.reviewReason,
+        isSuperseded: Boolean(r.isSuperseded),
+        correctionNumber: r.correctionNumber ?? null,
         dirty: false,
         workDate: r.workDate,
         workerId: r.workerId,
@@ -179,6 +220,8 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
         approvalStatus: r.approvalStatus,
         enteredByUserId: r.enteredByUserId,
         reviewReason: r.reviewReason,
+        isSuperseded: Boolean(r.isSuperseded),
+        correctionNumber: r.correctionNumber ?? null,
         dirty: false,
         workDate: r.workDate,
         machineId: r.machineId,
@@ -203,6 +246,8 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
         approvalStatus: r.approvalStatus,
         enteredByUserId: r.enteredByUserId,
         reviewReason: r.reviewReason,
+        isSuperseded: Boolean(r.isSuperseded),
+        correctionNumber: r.correctionNumber ?? null,
         dirty: false,
         productionDate: r.productionDate,
         materialId: r.materialId,
@@ -552,6 +597,151 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
     };
   }, [filteredAtt, filteredMach, filteredProd]);
 
+  function openCorrectionModal(
+    target:
+      | { recordType: "ATTENDANCE"; row: EditableAttendanceRow; title: string }
+      | { recordType: "MACHINE_LOG"; row: EditableMachineRow; title: string }
+      | { recordType: "PRODUCTION_LOG"; row: EditableProductionRow; title: string }
+  ) {
+    setCorrectionTarget(target);
+    setCorrectionType("VOID");
+    setCorrectionReason("");
+    setCorrectionError(null);
+    setCorrectionIdempotencyKey(crypto.randomUUID());
+
+    if (target.recordType === "ATTENDANCE") {
+      setRepWorkDate(target.row.workDate);
+      setRepWorkerId(target.row.workerId);
+      setRepStartTime(target.row.startTime);
+      setRepEndTime(target.row.endTime);
+      setRepCrossesMidnight(target.row.crossesMidnight);
+      setRepBreakMinutes(target.row.breakMinutes);
+      setRepOvertimeHours(target.row.overtimeHours);
+      setRepRemarks(target.row.remarks);
+    } else if (target.recordType === "MACHINE_LOG") {
+      setRepWorkDate(target.row.workDate);
+      setRepMachineId(target.row.machineId);
+      setRepOperatorWorkerId(target.row.operatorWorkerId);
+      setRepStartTime(target.row.startTime);
+      setRepEndTime(target.row.endTime);
+      setRepCrossesMidnight(target.row.crossesMidnight);
+      setRepDowntimeMinutes(target.row.downtimeMinutes);
+      setRepDowntimeReason(target.row.downtimeReason);
+      setRepScheduledHours(target.row.scheduledHours);
+      setRepRemarks(target.row.remarks);
+    } else {
+      setRepWorkDate(target.row.productionDate);
+      setRepMaterialId(target.row.materialId);
+      setRepMachineId(target.row.machineId ? Number(target.row.machineId) : 0);
+      setRepOperatorWorkerId(target.row.operatorWorkerId);
+      setRepShiftLabel(target.row.shiftLabel);
+      setRepQuantityProduced(target.row.quantityProduced);
+      setRepRemarks(target.row.remarks);
+    }
+  }
+
+  async function submitOperationalCorrection() {
+    if (!correctionTarget || !correctionTarget.row.id || correctionSubmittingRef.current) {
+      return;
+    }
+    const trimmedReason = correctionReason.trim();
+    if (trimmedReason.length < 10) {
+      setCorrectionError(
+        language === "si"
+          ? "කරුණාකර අවම වශයෙන් අක්ෂර 10 ක නිවැරදි කිරීමේ හේතුවක් ඇතුළත් කරන්න."
+          : "Please enter a correction reason of at least 10 characters."
+      );
+      return;
+    }
+
+    correctionSubmittingRef.current = true;
+    setCorrectionSubmitting(true);
+    setCorrectionError(null);
+    const idempotencyKey = correctionIdempotencyKey || crypto.randomUUID();
+    if (!correctionIdempotencyKey) {
+      setCorrectionIdempotencyKey(idempotencyKey);
+    }
+
+    try {
+      if (correctionTarget.recordType === "ATTENDANCE") {
+        await correctAttendanceRecord(correctionTarget.row.id, {
+          correctionType,
+          reason: trimmedReason,
+          idempotencyKey,
+          replacement:
+            correctionType === "REPLACEMENT"
+              ? {
+                  workDate: repWorkDate,
+                  workerId: repWorkerId,
+                  startTime: repStartTime,
+                  endTime: repEndTime,
+                  crossesMidnight: repCrossesMidnight,
+                  breakMinutes: repBreakMinutes,
+                  overtimeHours: repOvertimeHours,
+                  remarks: repRemarks.trim() || null,
+                }
+              : undefined,
+        });
+      } else if (correctionTarget.recordType === "MACHINE_LOG") {
+        await correctMachineLogRecord(correctionTarget.row.id, {
+          correctionType,
+          reason: trimmedReason,
+          idempotencyKey,
+          replacement:
+            correctionType === "REPLACEMENT"
+              ? {
+                  workDate: repWorkDate,
+                  machineId: repMachineId,
+                  operatorWorkerId: repOperatorWorkerId ? Number(repOperatorWorkerId) : null,
+                  startTime: repStartTime,
+                  endTime: repEndTime,
+                  crossesMidnight: repCrossesMidnight,
+                  downtimeMinutes: repDowntimeMinutes,
+                  downtimeReason: repDowntimeReason.trim() || null,
+                  scheduledHours: repScheduledHours.trim() || null,
+                  remarks: repRemarks.trim() || null,
+                }
+              : undefined,
+        });
+      } else {
+        await correctProductionLogRecord(correctionTarget.row.id, {
+          correctionType,
+          reason: trimmedReason,
+          idempotencyKey,
+          replacement:
+            correctionType === "REPLACEMENT"
+              ? {
+                  productionDate: repWorkDate,
+                  materialId: repMaterialId,
+                  machineId: repMachineId > 0 ? repMachineId : null,
+                  operatorWorkerId: repOperatorWorkerId ? Number(repOperatorWorkerId) : null,
+                  shiftLabel: repShiftLabel.trim() || null,
+                  quantityProduced: repQuantityProduced.trim(),
+                  remarks: repRemarks.trim() || null,
+                }
+              : undefined,
+        });
+      }
+
+      setCorrectionTarget(null);
+      setNotice(
+        language === "si"
+          ? "අනුමත සටහන සාර්ථකව නිවැරදි කරන ලදී."
+          : "Approved operational record corrected successfully."
+      );
+      await loadData();
+    } catch (err) {
+      setCorrectionError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to correct approved operational record."
+      );
+    } finally {
+      correctionSubmittingRef.current = false;
+      setCorrectionSubmitting(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-[1550px] p-4 md:p-8 lg:p-10">
       <div className="mb-6 flex flex-col justify-between gap-4 xl:flex-row xl:items-center">
@@ -888,6 +1078,12 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
                             ? (language === "si" ? "සුරැකි නැත" : "Unsaved Row")
                             : formatApprovalStatusLabel(row.approvalStatus, language)}
                         </span>
+                        {row.isSuperseded && (
+                          <span className="ml-1 inline-block rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                            {t("supersededBadge")}
+                            {row.correctionNumber ? ` (${row.correctionNumber})` : ""}
+                          </span>
+                        )}
                       </td>
                       <td className="px-2 py-2 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -926,6 +1122,24 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
                               </button>
                             </>
                           )}
+                          {row.id &&
+                            user.role === "OWNER" &&
+                            row.approvalStatus === "APPROVED" &&
+                            !row.isSuperseded && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCorrectionModal({
+                                    recordType: "ATTENDANCE",
+                                    row,
+                                    title: `Attendance #${row.id} (${row.workDate})`,
+                                  })
+                                }
+                                className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                              >
+                                {t("correctApprovedRecordBtn")}
+                              </button>
+                            )}
                           {row.id && (
                             <button
                               type="button"
@@ -1187,6 +1401,12 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
                             ? (language === "si" ? "සුරැකි නැත" : "Unsaved Row")
                             : formatApprovalStatusLabel(row.approvalStatus, language)}
                         </span>
+                        {row.isSuperseded && (
+                          <span className="ml-1 inline-block rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                            {t("supersededBadge")}
+                            {row.correctionNumber ? ` (${row.correctionNumber})` : ""}
+                          </span>
+                        )}
                       </td>
                       <td className="px-2 py-2 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -1225,6 +1445,24 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
                               </button>
                             </>
                           )}
+                          {row.id &&
+                            user.role === "OWNER" &&
+                            row.approvalStatus === "APPROVED" &&
+                            !row.isSuperseded && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCorrectionModal({
+                                    recordType: "MACHINE_LOG",
+                                    row,
+                                    title: `Machine Log #${row.id} (${row.workDate})`,
+                                  })
+                                }
+                                className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                              >
+                                {t("correctApprovedRecordBtn")}
+                              </button>
+                            )}
                           {row.id && (
                             <button
                               type="button"
@@ -1446,6 +1684,12 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
                             ? (language === "si" ? "සුරැකි නැත" : "Unsaved Row")
                             : formatApprovalStatusLabel(row.approvalStatus, language)}
                         </span>
+                        {row.isSuperseded && (
+                          <span className="ml-1 inline-block rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                            {t("supersededBadge")}
+                            {row.correctionNumber ? ` (${row.correctionNumber})` : ""}
+                          </span>
+                        )}
                       </td>
                       <td className="px-2 py-2 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -1484,6 +1728,24 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
                               </button>
                             </>
                           )}
+                          {row.id &&
+                            user.role === "OWNER" &&
+                            row.approvalStatus === "APPROVED" &&
+                            !row.isSuperseded && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCorrectionModal({
+                                    recordType: "PRODUCTION_LOG",
+                                    row,
+                                    title: `Production #${row.id} (${row.productionDate})`,
+                                  })
+                                }
+                                className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+                              >
+                                {t("correctApprovedRecordBtn")}
+                              </button>
+                            )}
                           {row.id && (
                             <button
                               type="button"
@@ -1526,6 +1788,297 @@ export function DailyOperationsPage({ user }: DailyOperationsPageProps) {
           title={historyTarget.title}
           onClose={() => setHistoryTarget(null)}
         />
+      )}
+
+      {correctionTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
+            <h2 className="text-lg font-extrabold text-[#092547]">
+              {t("operationalCorrectionTitle")}
+            </h2>
+            <p className="mt-1 text-xs font-semibold text-slate-600">
+              {correctionTarget.title}
+            </p>
+
+            {correctionError && (
+              <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                {correctionError}
+              </div>
+            )}
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600">
+                  {language === "si" ? "නිවැරදි කිරීමේ වර්ගය" : "Correction Type"}
+                </label>
+                <div className="mt-1 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCorrectionType("VOID")}
+                    className={`flex-1 rounded-lg border px-3 py-2 text-xs font-bold ${
+                      correctionType === "VOID"
+                        ? "border-[#092547] bg-[#092547] text-white"
+                        : "border-slate-300 bg-white text-slate-700"
+                    }`}
+                  >
+                    {t("voidRecordOption")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCorrectionType("REPLACEMENT")}
+                    className={`flex-1 rounded-lg border px-3 py-2 text-xs font-bold ${
+                      correctionType === "REPLACEMENT"
+                        ? "border-[#092547] bg-[#092547] text-white"
+                        : "border-slate-300 bg-white text-slate-700"
+                    }`}
+                  >
+                    {t("replaceRecordOption")}
+                  </button>
+                </div>
+              </div>
+
+              {correctionType === "REPLACEMENT" &&
+                correctionTarget.recordType === "ATTENDANCE" && (
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "දිනය" : "Work Date"}
+                      </label>
+                      <input
+                        type="date"
+                        value={repWorkDate}
+                        onChange={(e) => setRepWorkDate(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "ආරම්භක වේලාව" : "Start Time"}
+                      </label>
+                      <input
+                        type="time"
+                        value={repStartTime}
+                        onChange={(e) => setRepStartTime(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "අවසන් වේලාව" : "End Time"}
+                      </label>
+                      <input
+                        type="time"
+                        value={repEndTime}
+                        onChange={(e) => setRepEndTime(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "විවේක මිනිත්තු" : "Break (min)"}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={repBreakMinutes}
+                        onChange={(e) => setRepBreakMinutes(Number(e.target.value) || 0)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "අතිකාල පැය" : "Overtime (hrs)"}
+                      </label>
+                      <input
+                        type="text"
+                        value={repOvertimeHours}
+                        onChange={(e) => setRepOvertimeHours(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2 pt-4">
+                      <input
+                        id="rep-att-midnight"
+                        type="checkbox"
+                        checked={repCrossesMidnight}
+                        onChange={(e) => setRepCrossesMidnight(e.target.checked)}
+                      />
+                      <label htmlFor="rep-att-midnight" className="font-semibold text-slate-700">
+                        {language === "si" ? "මධ්‍යම රාත්‍රිය පසුකරයි" : "Crosses Midnight"}
+                      </label>
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "සටහන්" : "Remarks"}
+                      </label>
+                      <input
+                        type="text"
+                        value={repRemarks}
+                        onChange={(e) => setRepRemarks(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                  </div>
+                )}
+
+              {correctionType === "REPLACEMENT" &&
+                correctionTarget.recordType === "MACHINE_LOG" && (
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "දිනය" : "Work Date"}
+                      </label>
+                      <input
+                        type="date"
+                        value={repWorkDate}
+                        onChange={(e) => setRepWorkDate(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "ආරම්භක වේලාව" : "Start Time"}
+                      </label>
+                      <input
+                        type="time"
+                        value={repStartTime}
+                        onChange={(e) => setRepStartTime(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "අවසන් වේලාව" : "End Time"}
+                      </label>
+                      <input
+                        type="time"
+                        value={repEndTime}
+                        onChange={(e) => setRepEndTime(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "අක්‍රිය මිනිත්තු" : "Downtime (min)"}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={repDowntimeMinutes}
+                        onChange={(e) => setRepDowntimeMinutes(Number(e.target.value) || 0)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "සටහන්" : "Remarks"}
+                      </label>
+                      <input
+                        type="text"
+                        value={repRemarks}
+                        onChange={(e) => setRepRemarks(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                  </div>
+                )}
+
+              {correctionType === "REPLACEMENT" &&
+                correctionTarget.recordType === "PRODUCTION_LOG" && (
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "දිනය" : "Production Date"}
+                      </label>
+                      <input
+                        type="date"
+                        value={repWorkDate}
+                        onChange={(e) => setRepWorkDate(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "නිෂ්පාදන ප්‍රමාණය (m³)" : "Quantity Produced (m³)"}
+                      </label>
+                      <input
+                        type="text"
+                        value={repQuantityProduced}
+                        onChange={(e) => setRepQuantityProduced(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "මුරය" : "Shift"}
+                      </label>
+                      <input
+                        type="text"
+                        value={repShiftLabel}
+                        onChange={(e) => setRepShiftLabel(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-600">
+                        {language === "si" ? "සටහන්" : "Remarks"}
+                      </label>
+                      <input
+                        type="text"
+                        value={repRemarks}
+                        onChange={(e) => setRepRemarks(e.target.value)}
+                        className="mt-1 w-full rounded border border-slate-300 px-2 py-1"
+                      />
+                    </div>
+                  </div>
+                )}
+
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-600">
+                  {language === "si" ? "නිවැරදි කිරීමේ හේතුව" : "Correction Reason"}
+                </label>
+                <textarea
+                  rows={3}
+                  value={correctionReason}
+                  onChange={(e) => setCorrectionReason(e.target.value)}
+                  placeholder={
+                    language === "si"
+                      ? "අවම වශයෙන් අක්ෂර 10 ක් ඇතුළත් කරන්න..."
+                      : "Enter reason (minimum 10 characters)..."
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={correctionSubmitting}
+                onClick={() => setCorrectionTarget(null)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                {t("cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={correctionSubmitting}
+                onClick={() => void submitOperationalCorrection()}
+                className="rounded-lg bg-[#092547] px-4 py-2 text-xs font-bold text-white hover:bg-[#103462] disabled:opacity-50"
+              >
+                {correctionSubmitting
+                  ? t("saving")
+                  : language === "si"
+                    ? "නිවැරදි කිරීම තහවුරු කරන්න"
+                    : "Confirm Correction"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

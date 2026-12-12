@@ -14,6 +14,7 @@ import type {
   GeneralExportType,
   MachineRecord,
   MachineWorkLogRecord,
+  MaterialActivityRecord,
   MaterialPriceHistoryRecord,
   OperationalApprovalHistoryItem,
   OperationalApprovalStatus,
@@ -36,11 +37,26 @@ import type {
 } from "../types/operations.ts";
 
 // --- Material Prices ---
+export async function createMaterial(body: {
+  name: string;
+  code: string;
+  tractorPricePerFt3: string;
+  tipperPricePerFt3: string;
+}): Promise<MaterialCatalogItem> {
+  const data = await apiRequest<{ material: MaterialCatalogItem }>(
+    "/api/materials",
+    { method: "POST", body }
+  );
+  return data.material;
+}
+
 export async function updateMaterialPrice(
   materialId: number,
   body: {
     vehicleCategory?: VehicleCategory;
-    newPrice: string;
+    pricingUnit?: "FT3" | "LOAD";
+    newPrice?: string;
+    newLoadPrice?: string;
     reason: string;
     expectedVersion: number;
     isActive?: boolean;
@@ -109,17 +125,103 @@ export async function fetchMaterialPriceHistory(
     reason: r.reason,
     effectiveAt: r.createdAt ?? r.effectiveAt,
     vehicleCategory: r.vehicleCategory ?? r.vehicle_category ?? undefined,
+    pricingUnit: r.pricingUnit ?? r.pricing_unit ?? undefined,
     oldVersion: r.oldVersion ?? r.old_version ?? null,
     newVersion: r.newVersion ?? r.new_version ?? undefined,
   }));
 }
 
+export async function updateMaterialStatus(
+  materialId: number,
+  body: {
+    isActive: boolean;
+    expectedVersion: number;
+    reason?: string;
+  }
+): Promise<MaterialCatalogItem> {
+  const data = await apiRequest<{ material: MaterialCatalogItem }>(
+    `/api/materials/${materialId}/status`,
+    { method: "PATCH", body }
+  );
+  return data.material;
+}
+
+export async function initializeFixedMaterialPrices(
+  materialId: number,
+  body: {
+    tractorPricePerLoad: string;
+    tipperPricePerLoad: string;
+    reason: string;
+    activate?: boolean;
+    expectedMaterialVersion?: number;
+    expectedTractorVersion?: number;
+    expectedTipperVersion?: number;
+  }
+): Promise<MaterialCatalogItem> {
+  const data = await apiRequest<{ material: MaterialCatalogItem }>(
+    `/api/materials/${materialId}/initialize-fixed-price`,
+    { method: "POST", body }
+  );
+  return data.material;
+}
+
+export interface FetchMaterialActivityParams {
+  materialId?: number;
+  action?: string;
+  userId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+export async function fetchMaterialActivity(
+  params?: FetchMaterialActivityParams
+): Promise<MaterialActivityRecord[]> {
+  const searchParams = new URLSearchParams();
+  if (params?.materialId !== undefined) {
+    searchParams.set("materialId", String(params.materialId));
+  }
+  if (params?.action) {
+    searchParams.set("action", params.action);
+  }
+  if (params?.userId) {
+    searchParams.set("userId", params.userId);
+  }
+  if (params?.dateFrom) {
+    searchParams.set("dateFrom", params.dateFrom);
+  }
+  if (params?.dateTo) {
+    searchParams.set("dateTo", params.dateTo);
+  }
+
+  const qs = searchParams.toString() ? `?${searchParams.toString()}` : "";
+  const data = await apiRequest<{ activity: MaterialActivityRecord[] }>(
+    `/api/materials/activity${qs}`
+  );
+  return Array.isArray(data?.activity) ? data.activity : [];
+}
+
 // --- Workers & Attendance ---
-export async function fetchWorkers(includeInactive = true): Promise<WorkerRecord[]> {
+export async function fetchWorkers(
+  includeInactive = true,
+  filters?: { search?: string; status?: EmploymentStatus }
+): Promise<WorkerRecord[]> {
+  const sp = new URLSearchParams();
+  sp.set("includeInactive", includeInactive ? "true" : "false");
+  if (filters?.search?.trim()) sp.set("search", filters.search.trim());
+  if (filters?.status) sp.set("status", filters.status);
   const data = await apiRequest<{ workers: WorkerRecord[] }>(
-    `/api/workers?includeInactive=${includeInactive ? "true" : "false"}`
+    `/api/workers?${sp.toString()}`
   );
   return data.workers;
+}
+
+export async function fetchWorkerHistory(
+  workerId: number
+): Promise<import("../types/operations.ts").WorkerHistoryRecord> {
+  const data = await apiRequest<{
+    history: import("../types/operations.ts").WorkerHistoryRecord;
+  }>(`/api/workers/${workerId}/history`);
+  return data.history;
 }
 
 export async function createWorker(body: {
@@ -249,10 +351,46 @@ export async function reviewAttendanceRecord(
   return data.attendance;
 }
 
+export async function correctAttendanceRecord(
+  id: number,
+  body: {
+    correctionType: "VOID" | "REPLACEMENT";
+    reason: string;
+    idempotencyKey: string;
+    replacement?: {
+      workDate: string;
+      workerId: number;
+      startTime: string;
+      endTime: string;
+      crossesMidnight: boolean;
+      breakMinutes: number;
+      overtimeHours: string | number;
+      remarks?: string | null;
+    };
+  }
+): Promise<{
+  correction: import("../types/operations.ts").OperationalRecordCorrectionRecord;
+  originalAttendance: AttendanceRecord;
+  replacementAttendance: AttendanceRecord | null;
+  replayed: boolean;
+}> {
+  return apiRequest(`/api/attendance/${id}/correct`, {
+    method: "POST",
+    body,
+  });
+}
+
 // --- Machines & Machine Work Logs ---
-export async function fetchMachines(includeInactive = true): Promise<MachineRecord[]> {
+export async function fetchMachines(
+  includeInactive = true,
+  filters?: { search?: string; isActive?: boolean }
+): Promise<MachineRecord[]> {
+  const sp = new URLSearchParams();
+  sp.set("includeInactive", includeInactive ? "true" : "false");
+  if (filters?.search?.trim()) sp.set("search", filters.search.trim());
+  if (filters?.isActive !== undefined) sp.set("isActive", String(filters.isActive));
   const data = await apiRequest<{ machines: MachineRecord[] }>(
-    `/api/machines?includeInactive=${includeInactive ? "true" : "false"}`
+    `/api/machines?${sp.toString()}`
   );
   return data.machines;
 }
@@ -478,6 +616,65 @@ export async function reviewProductionRecord(
   return data.productionLog;
 }
 
+export async function correctMachineLogRecord(
+  id: number,
+  body: {
+    correctionType: "VOID" | "REPLACEMENT";
+    reason: string;
+    idempotencyKey: string;
+    replacement?: {
+      workDate: string;
+      machineId: number;
+      operatorWorkerId?: number | null;
+      startTime: string;
+      endTime: string;
+      crossesMidnight: boolean;
+      downtimeMinutes: number;
+      downtimeReason?: string | null;
+      scheduledHours?: string | null;
+      remarks?: string | null;
+    };
+  }
+): Promise<{
+  correction: import("../types/operations.ts").OperationalRecordCorrectionRecord;
+  originalMachineLog: MachineWorkLogRecord;
+  replacementMachineLog: MachineWorkLogRecord | null;
+  replayed: boolean;
+}> {
+  return apiRequest(`/api/machine-logs/${id}/correct`, {
+    method: "POST",
+    body,
+  });
+}
+
+export async function correctProductionLogRecord(
+  id: number,
+  body: {
+    correctionType: "VOID" | "REPLACEMENT";
+    reason: string;
+    idempotencyKey: string;
+    replacement?: {
+      productionDate: string;
+      materialId: number;
+      machineId?: number | null;
+      operatorWorkerId?: number | null;
+      shiftLabel?: string | null;
+      quantityProduced: string | number;
+      remarks?: string | null;
+    };
+  }
+): Promise<{
+  correction: import("../types/operations.ts").OperationalRecordCorrectionRecord;
+  originalProductionLog: ProductionLogRecord;
+  replacementProductionLog: ProductionLogRecord | null;
+  replayed: boolean;
+}> {
+  return apiRequest(`/api/production/${id}/correct`, {
+    method: "POST",
+    body,
+  });
+}
+
 // --- Approvals Queue & History ---
 export async function fetchPendingApprovals(): Promise<PendingApprovalsPayload> {
   const data = await apiRequest<
@@ -509,14 +706,141 @@ export async function fetchOperationalApprovalHistory(
 }
 
 // --- OWNER Reports & Exports ---
+export interface FinancialReportQueryParams {
+  preset?: string;
+  date?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+function buildReportQueryString(
+  params: Record<string, string | number | undefined>
+): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      qs.set(k, String(v));
+    }
+  }
+  const encoded = qs.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
 export async function fetchFinancialReport(
-  dateFrom: string,
-  dateTo: string
+  dateFromOrParams?: string | FinancialReportQueryParams,
+  dateTo?: string,
+  signal?: AbortSignal
 ): Promise<FinancialReportSummary> {
+  const query =
+    typeof dateFromOrParams === "object" && dateFromOrParams !== null
+      ? buildReportQueryString({
+          preset: dateFromOrParams.preset,
+          date: dateFromOrParams.date,
+          dateFrom: dateFromOrParams.dateFrom,
+          dateTo: dateFromOrParams.dateTo,
+          page: dateFromOrParams.page,
+          pageSize: dateFromOrParams.pageSize,
+        })
+      : buildReportQueryString({
+          dateFrom: dateFromOrParams,
+          dateTo,
+        });
+
   const data = await apiRequest<{ financial: FinancialReportSummary }>(
-    `/api/reports/financial?dateFrom=${encodeURIComponent(dateFrom)}&dateTo=${encodeURIComponent(dateTo)}`
+    `/api/reports/financial${query}`,
+    { signal }
   );
   return data.financial;
+}
+
+export async function fetchFinancialTrends(
+  params: FinancialReportQueryParams,
+  signal?: AbortSignal
+): Promise<import("../types/operations.ts").FinancialTrendsResult> {
+  const query = buildReportQueryString({
+    preset: params.preset,
+    date: params.date,
+    dateFrom: params.dateFrom,
+    dateTo: params.dateTo,
+  });
+  const data = await apiRequest<{
+    trends: import("../types/operations.ts").FinancialTrendsResult;
+  }>(`/api/reports/financial/trends${query}`, { signal });
+  return data.trends;
+}
+
+export async function fetchSalesDrillDown(
+  params: FinancialReportQueryParams & {
+    eventType?: "ALL" | "INVOICE" | "CREDIT_NOTE";
+    search?: string;
+  },
+  signal?: AbortSignal
+): Promise<import("../types/operations.ts").SalesDrillDownResult> {
+  const query = buildReportQueryString({ ...params });
+  const data = await apiRequest<{
+    drillDown: import("../types/operations.ts").SalesDrillDownResult;
+  }>(`/api/reports/financial/drill-down/sales${query}`, { signal });
+  return data.drillDown;
+}
+
+export async function fetchReceiptsDrillDown(
+  params: FinancialReportQueryParams & {
+    transactionType?: "ALL" | "PAYMENT" | "ENTRY_REVERSAL" | "CASH_REFUND";
+    collectionScope?: "ALL" | "SAME_PERIOD" | "PREVIOUS_INVOICE";
+    search?: string;
+  },
+  signal?: AbortSignal
+): Promise<import("../types/operations.ts").ReceiptsDrillDownResult> {
+  const query = buildReportQueryString({ ...params });
+  const data = await apiRequest<{
+    drillDown: import("../types/operations.ts").ReceiptsDrillDownResult;
+  }>(`/api/reports/financial/drill-down/receipts${query}`, { signal });
+  return data.drillDown;
+}
+
+export async function fetchOutstandingDrillDown(
+  params: FinancialReportQueryParams & {
+    mode?: import("../types/operations.ts").OutstandingDrillDownMode;
+    statusFilter?: "ALL" | "UNPAID" | "PARTIAL";
+    search?: string;
+  },
+  signal?: AbortSignal
+): Promise<import("../types/operations.ts").OutstandingDrillDownResult> {
+  const query = buildReportQueryString({ ...params });
+  const data = await apiRequest<{
+    drillDown: import("../types/operations.ts").OutstandingDrillDownResult;
+  }>(`/api/reports/financial/drill-down/outstanding${query}`, { signal });
+  return data.drillDown;
+}
+
+export async function fetchExpensesDrillDown(
+  params: FinancialReportQueryParams & {
+    category?: string;
+    search?: string;
+  },
+  signal?: AbortSignal
+): Promise<import("../types/operations.ts").ExpensesDrillDownResult> {
+  const query = buildReportQueryString({ ...params });
+  const data = await apiRequest<{
+    drillDown: import("../types/operations.ts").ExpensesDrillDownResult;
+  }>(`/api/reports/financial/drill-down/expenses${query}`, { signal });
+  return data.drillDown;
+}
+
+export async function fetchCashFlowDrillDown(
+  params: FinancialReportQueryParams & {
+    flowDirection?: "ALL" | "INFLOW" | "OUTFLOW";
+    search?: string;
+  },
+  signal?: AbortSignal
+): Promise<import("../types/operations.ts").CashFlowDrillDownResult> {
+  const query = buildReportQueryString({ ...params });
+  const data = await apiRequest<{
+    drillDown: import("../types/operations.ts").CashFlowDrillDownResult;
+  }>(`/api/reports/financial/drill-down/cash-flow${query}`, { signal });
+  return data.drillDown;
 }
 
 export async function fetchOperationsReport(
@@ -858,6 +1182,7 @@ export async function fetchOperationalExpenses(
     | {
         category?: string;
         userId?: string;
+        search?: string;
         dateFrom?: string;
         dateTo?: string;
       }
@@ -871,6 +1196,7 @@ export async function fetchOperationalExpenses(
   } else if (filters) {
     if (filters.category) sp.set("category", filters.category);
     if (filters.userId) sp.set("userId", filters.userId);
+    if (filters.search) sp.set("search", filters.search);
     if (filters.dateFrom) sp.set("dateFrom", filters.dateFrom);
     if (filters.dateTo) sp.set("dateTo", filters.dateTo);
   }
@@ -895,19 +1221,80 @@ export async function recordOperationalExpense(body: {
   return data.expense;
 }
 
-// --- OWNER Payment Entry Reversal ---
+// --- OWNER Payment Entry Reversal & Cash Refund ---
 export async function reversePaymentEntry(
   paymentId: number,
   body: {
-    adjustmentType: "ENTRY_REVERSAL";
+    adjustmentType: "ENTRY_REVERSAL" | "CASH_REFUND";
     amount: string;
     reason: string;
     idempotencyKey: string;
+    performedByUserId?: string;
   }
-): Promise<{ invoice: InvoiceDetail }> {
-  return apiRequest<{ invoice: InvoiceDetail }>(
-    `/api/payments/${paymentId}/adjust`,
-    { method: "POST", body }
-  );
+): Promise<{
+  adjustment?: import("../types/billing.ts").InvoicePaymentAdjustmentRecord;
+  invoice: InvoiceDetail;
+  replayed?: boolean;
+}> {
+  return apiRequest<{
+    adjustment?: import("../types/billing.ts").InvoicePaymentAdjustmentRecord;
+    invoice: InvoiceDetail;
+    replayed?: boolean;
+  }>(`/api/payments/${paymentId}/adjust`, {
+    method: "POST",
+    body,
+  });
+}
+
+export const adjustPaymentRequest = reversePaymentEntry;
+
+// --- OWNER Operational Expense & Worker Advance Corrections ---
+export async function correctOperationalExpense(
+  expenseId: number,
+  body: import("../types/operations.ts").CorrectOperationalExpensePayload
+): Promise<{
+  adjustment: import("../types/operations.ts").OperationalExpenseAdjustmentRecord;
+  originalExpense: OperationalExpenseRecord;
+  replacementExpense: OperationalExpenseRecord | null;
+  replayed: boolean;
+}> {
+  return apiRequest(`/api/expenses/${expenseId}/correct`, {
+    method: "POST",
+    body,
+  });
+}
+
+export async function fetchOperationalExpenseAdjustments(
+  expenseId: number
+): Promise<import("../types/operations.ts").OperationalExpenseAdjustmentRecord[]> {
+  const data = await apiRequest<{
+    expenseId: number;
+    adjustments: import("../types/operations.ts").OperationalExpenseAdjustmentRecord[];
+  }>(`/api/expenses/${expenseId}/adjustments`);
+  return data.adjustments;
+}
+
+export async function adjustWorkerAdvance(
+  advanceId: number,
+  body: import("../types/operations.ts").AdjustWorkerAdvancePayload
+): Promise<{
+  adjustment: import("../types/operations.ts").WorkerAdvanceAdjustmentRecord;
+  advance: WorkerAdvanceRecord;
+  replayed: boolean;
+}> {
+  return apiRequest(`/api/payroll/advances/${advanceId}/adjust`, {
+    method: "POST",
+    body,
+  });
+}
+
+export async function fetchWorkerAdvanceAdjustments(
+  advanceId: number
+): Promise<import("../types/operations.ts").WorkerAdvanceAdjustmentRecord[]> {
+  const data = await apiRequest<{
+    advanceId: number;
+    adjustments: import("../types/operations.ts").WorkerAdvanceAdjustmentRecord[];
+  }>(`/api/payroll/advances/${advanceId}/adjustments`);
+  return data.adjustments;
 }
 

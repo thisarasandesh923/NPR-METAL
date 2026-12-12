@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "../../api/client.ts";
 import {
   adjustSalaryPayment,
+  adjustWorkerAdvance,
   approvePayrollEntry,
+  correctOperationalExpense,
   createPayrollPeriod,
   downloadPayrollExport,
+  fetchOperationalExpenseAdjustments,
   fetchOperationalExpenses,
   fetchPayrollPeriodEntries,
   fetchPayrollPeriods,
   fetchSalaryAuditHistory,
   fetchSalaryPaymentAdjustments,
   fetchSalaryPayments,
+  fetchWorkerAdvanceAdjustments,
   fetchWorkerAdvances,
   fetchWorkers,
   initializeManualPeriod,
@@ -22,7 +26,10 @@ import {
 } from "../../api/operations.ts";
 import { Icon } from "../../components/ui/Icon.tsx";
 import { useAuth } from "../../context/AuthContext.tsx";
+import { useLanguage } from "../../i18n/LanguageContext.tsx";
 import type {
+  ExpenseAdjustmentType,
+  OperationalExpenseAdjustmentRecord,
   OperationalExpenseRecord,
   PayrollEntryRecord,
   PayrollPeriodRecord,
@@ -30,16 +37,24 @@ import type {
   SalaryAuditHistoryRecord,
   SalaryPaymentAdjustmentRecord,
   SalaryPaymentRecord,
+  WorkerAdvanceAdjustmentRecord,
   WorkerAdvanceRecord,
   WorkerRecord,
 } from "../../types/operations.ts";
 import { formatColomboDateTime, formatLkr } from "../../utils/formatters.ts";
+import {
+  formatCentsAsDecimalStr,
+  parseExactDecimalScaled,
+} from "../../utils/invoiceCalculator.ts";
 import { colomboTodayIsoDate } from "../operations/spreadsheetUtils.ts";
 
 type PayrollTab = "periods" | "advances" | "expenses" | "payments";
 
+const PAYROLL_MANAGED_CATEGORY_SET = new Set(["SALARY_PAYMENTS", "SALARY_ADVANCES"]);
+
 export function PayrollPage() {
   const { user } = useAuth();
+  const { t } = useLanguage();
   const isOwner = user?.role === "OWNER";
 
   const today = colomboTodayIsoDate();
@@ -68,11 +83,20 @@ export function PayrollPage() {
   const [advAmount, setAdvAmount] = useState("");
   const [advReason, setAdvReason] = useState("");
 
-  // Expense form
+  // Expense form & filters
   const [expDate, setExpDate] = useState(today);
   const [expCategory, setExpCategory] = useState("FUEL");
   const [expDesc, setExpDesc] = useState("");
   const [expAmount, setExpAmount] = useState("");
+  const [expIdempotencyKey, setExpIdempotencyKey] = useState(
+    () => `EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
+  const [expSubmitting, setExpSubmitting] = useState(false);
+  const expSubmitInFlightRef = useRef(false);
+  const [expFilterSearch, setExpFilterSearch] = useState("");
+  const [expFilterCategory, setExpFilterCategory] = useState("ALL");
+  const [expFilterDateFrom, setExpFilterDateFrom] = useState("");
+  const [expFilterDateTo, setExpFilterDateTo] = useState("");
 
   // Manual Salary Entry/Edit Modal State (Both Owner & Cashier)
   const [manualEntry, setManualEntry] = useState<PayrollEntryRecord | null>(null);
@@ -114,6 +138,37 @@ export function PayrollPage() {
   const [auditHistory, setAuditHistory] = useState<SalaryAuditHistoryRecord[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [showAuditModal, setShowAuditModal] = useState(false);
+
+  // Stage 09: Operational Expense Correction Modal & History (Owner Only)
+  const [correctingExpense, setCorrectingExpense] = useState<OperationalExpenseRecord | null>(null);
+  const [expAdjType, setExpAdjType] = useState<ExpenseAdjustmentType>("ENTRY_REVERSAL");
+  const [expAdjAmount, setExpAdjAmount] = useState("");
+  const [expAdjReason, setExpAdjReason] = useState("");
+  const [expAdjIdemKey, setExpAdjIdemKey] = useState(() => `EADJ-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+  const [expIncludeRepl, setExpIncludeRepl] = useState(false);
+  const [expReplDate, setExpReplDate] = useState(today);
+  const [expReplCategory, setExpReplCategory] = useState("FUEL");
+  const [expReplDesc, setExpReplDesc] = useState("");
+  const [expReplAmount, setExpReplAmount] = useState("");
+  const [expAdjSubmitting, setExpAdjSubmitting] = useState(false);
+  const [expAdjModalError, setExpAdjModalError] = useState<string | null>(null);
+  const expAdjInFlightRef = useRef(false);
+  const [viewingExpAdjs, setViewingExpAdjs] = useState<OperationalExpenseRecord | null>(null);
+  const [expAdjsList, setExpAdjsList] = useState<OperationalExpenseAdjustmentRecord[]>([]);
+  const [loadingExpAdjs, setLoadingExpAdjs] = useState(false);
+
+  // Stage 09: Worker Advance Correction Modal & History (Owner Only)
+  const [adjustingAdvance, setAdjustingAdvance] = useState<WorkerAdvanceRecord | null>(null);
+  const [advAdjType, setAdvAdjType] = useState<"AMOUNT_CORRECTION" | "VOID">("AMOUNT_CORRECTION");
+  const [advAdjAmount, setAdvAdjAmount] = useState("");
+  const [advAdjReason, setAdvAdjReason] = useState("");
+  const [advAdjIdemKey, setAdvAdjIdemKey] = useState(() => `AADJ-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+  const [advAdjSubmitting, setAdvAdjSubmitting] = useState(false);
+  const [advAdjModalError, setAdvAdjModalError] = useState<string | null>(null);
+  const advAdjInFlightRef = useRef(false);
+  const [viewingAdvAdjs, setViewingAdvAdjs] = useState<WorkerAdvanceRecord | null>(null);
+  const [advAdjsList, setAdvAdjsList] = useState<WorkerAdvanceAdjustmentRecord[]>([]);
+  const [loadingAdvAdjs, setLoadingAdvAdjs] = useState(false);
 
   const selectedPeriod = periods.find((p) => p.id === selectedPeriodId) || null;
 
@@ -486,28 +541,288 @@ export function PayrollPage() {
     }
   }
 
-  async function handleRecordExpense(e: React.FormEvent) {
+  const filteredExpenses = useMemo(() => {
+    const q = expFilterSearch.trim().toLowerCase();
+    return expenses.filter((ex) => {
+      if (expFilterCategory !== "ALL" && ex.category.toUpperCase() !== expFilterCategory) {
+        return false;
+      }
+      if (expFilterDateFrom && ex.expenseDate < expFilterDateFrom) {
+        return false;
+      }
+      if (expFilterDateTo && ex.expenseDate > expFilterDateTo) {
+        return false;
+      }
+      if (q) {
+        const hay = [
+          ex.expenseNumber,
+          ex.category,
+          ex.description,
+          ex.recordedByName ?? "",
+          ex.recordedByUsername ?? "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [expenses, expFilterSearch, expFilterCategory, expFilterDateFrom, expFilterDateTo]);
+
+  const filteredExpenseTotalStr = useMemo(() => {
+    let totalCents = 0n;
+    for (const ex of filteredExpenses) {
+      const scaled = parseExactDecimalScaled(String(ex.effectiveAmount ?? ex.amount), 2);
+      if (scaled !== null) totalCents += scaled;
+    }
+    return formatCentsAsDecimalStr(totalCents);
+  }, [filteredExpenses]);
+
+  function openCorrectExpenseModal(ex: OperationalExpenseRecord) {
+    if (!isOwner) return;
+    const rem = ex.effectiveAmount ?? ex.amount;
+    setCorrectingExpense(ex);
+    setExpAdjType("ENTRY_REVERSAL");
+    setExpAdjAmount(rem);
+    setExpAdjReason("");
+    setExpAdjIdemKey(`EADJ-${ex.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    setExpIncludeRepl(false);
+    setExpReplDate(ex.expenseDate);
+    setExpReplCategory(ex.category);
+    setExpReplDesc(ex.description);
+    setExpReplAmount("");
+    setExpAdjModalError(null);
+  }
+
+  async function handleSaveExpenseCorrection(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    if (Number(expAmount) <= 0 || expDesc.trim().length < 3) {
-      setError("Please specify valid amount and description (min 3 chars).");
+    if (!correctingExpense || !isOwner || expAdjInFlightRef.current || expAdjSubmitting) return;
+    setExpAdjModalError(null);
+    if (expAdjReason.trim().length < 10) {
+      setExpAdjModalError("Correction reason must be at least 10 characters.");
       return;
     }
+    const adjCents = parseExactDecimalScaled(expAdjAmount.trim(), 2);
+    if (adjCents === null || adjCents <= 0n) {
+      setExpAdjModalError("Please enter a valid positive adjustment amount.");
+      return;
+    }
+    if (expIncludeRepl) {
+      const replCents = parseExactDecimalScaled(expReplAmount.trim(), 2);
+      if (replCents === null || replCents <= 0n) {
+        setExpAdjModalError("Please enter a valid positive replacement expense amount.");
+        return;
+      }
+      if (expReplDesc.trim().length < 3) {
+        setExpAdjModalError("Replacement expense description must be at least 3 characters.");
+        return;
+      }
+    }
+
+    expAdjInFlightRef.current = true;
+    setExpAdjSubmitting(true);
     try {
-      const idempotencyKey = `EXP-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const res = await correctOperationalExpense(correctingExpense.id, {
+        adjustmentType: expAdjType,
+        adjustmentAmount: expAdjAmount.trim(),
+        reason: expAdjReason.trim(),
+        idempotencyKey: expAdjIdemKey,
+        ...(expIncludeRepl
+          ? {
+              replacement: {
+                expenseDate: expReplDate,
+                category: expReplCategory,
+                description: expReplDesc.trim(),
+                amount: expReplAmount.trim(),
+              },
+            }
+          : {}),
+      });
+      setNotice(
+        res.replacementExpense
+          ? `Expense ${correctingExpense.expenseNumber} reversed via ${res.adjustment.adjustmentNumber} and replaced with ${res.replacementExpense.expenseNumber}.`
+          : `Expense ${correctingExpense.expenseNumber} corrected via ${res.adjustment.adjustmentNumber} (Effective: ${formatLkr(res.originalExpense.effectiveAmount ?? "0.00")}).`
+      );
+      setCorrectingExpense(null);
+      await loadAll();
+    } catch (err) {
+      setExpAdjModalError(
+        err instanceof ApiError ? err.message : "Failed to correct operational expense."
+      );
+    } finally {
+      expAdjInFlightRef.current = false;
+      setExpAdjSubmitting(false);
+    }
+  }
+
+  async function handleViewExpenseAdjustments(ex: OperationalExpenseRecord) {
+    if (!isOwner) return;
+    setViewingExpAdjs(ex);
+    setLoadingExpAdjs(true);
+    setError(null);
+    try {
+      const list = await fetchOperationalExpenseAdjustments(ex.id);
+      setExpAdjsList(list);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Failed to load expense adjustment history."
+      );
+    } finally {
+      setLoadingExpAdjs(false);
+    }
+  }
+
+  function openAdjustAdvanceModal(adv: WorkerAdvanceRecord, mode: "AMOUNT_CORRECTION" | "VOID") {
+    if (!isOwner) return;
+    const eff = adv.effectiveAmount ?? adv.amount;
+    setAdjustingAdvance(adv);
+    setAdvAdjType(mode);
+    setAdvAdjAmount(mode === "VOID" ? "0.00" : eff);
+    setAdvAdjReason("");
+    setAdvAdjIdemKey(`AADJ-${adv.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    setAdvAdjModalError(null);
+  }
+
+  async function handleSaveAdvanceAdjustment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!adjustingAdvance || !isOwner || advAdjInFlightRef.current || advAdjSubmitting) return;
+    setAdvAdjModalError(null);
+    if (advAdjReason.trim().length < 10) {
+      setAdvAdjModalError("Advance adjustment reason must be at least 10 characters.");
+      return;
+    }
+    if (advAdjType === "AMOUNT_CORRECTION") {
+      const amtCents = parseExactDecimalScaled(advAdjAmount.trim(), 2);
+      if (amtCents === null || amtCents <= 0n) {
+        setAdvAdjModalError("Corrected advance amount must be greater than Rs. 0.00.");
+        return;
+      }
+    }
+
+    const currentEff = adjustingAdvance.effectiveAmount ?? adjustingAdvance.amount;
+    advAdjInFlightRef.current = true;
+    setAdvAdjSubmitting(true);
+    try {
+      const res = await adjustWorkerAdvance(adjustingAdvance.id, {
+        adjustmentType: advAdjType,
+        ...(advAdjType === "AMOUNT_CORRECTION"
+          ? { correctedAmount: advAdjAmount.trim() }
+          : {}),
+        expectedPriorAmount: currentEff,
+        reason: advAdjReason.trim(),
+        idempotencyKey: advAdjIdemKey,
+      });
+      setNotice(
+        advAdjType === "VOID"
+          ? `Worker advance ${adjustingAdvance.advanceNumber} voided via ${res.adjustment.adjustmentNumber}.`
+          : `Worker advance ${adjustingAdvance.advanceNumber} updated via ${res.adjustment.adjustmentNumber} to ${formatLkr(res.adjustment.correctedAmount)}.`
+      );
+      setAdjustingAdvance(null);
+      await loadAll();
+    } catch (err) {
+      setAdvAdjModalError(
+        err instanceof ApiError ? err.message : "Failed to adjust worker advance."
+      );
+    } finally {
+      advAdjInFlightRef.current = false;
+      setAdvAdjSubmitting(false);
+    }
+  }
+
+  async function handleViewAdvanceAdjustments(adv: WorkerAdvanceRecord) {
+    if (!isOwner) return;
+    setViewingAdvAdjs(adv);
+    setLoadingAdvAdjs(true);
+    setError(null);
+    try {
+      const list = await fetchWorkerAdvanceAdjustments(adv.id);
+      setAdvAdjsList(list);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : "Failed to load advance adjustment history."
+      );
+    } finally {
+      setLoadingAdvAdjs(false);
+    }
+  }
+
+  const getExpenseCategoryLabel = useCallback(
+    (category: string): string => {
+      switch (category.toUpperCase()) {
+        case "SALARY_PAYMENTS":
+          return t("expCatSalaryPayments");
+        case "SALARY_ADVANCES":
+          return t("expCatSalaryAdvances");
+        case "FUEL":
+          return t("expCatFuel");
+        case "DRIVER_TIPS":
+          return t("expCatDriverTips");
+        case "ELECTRICITY":
+          return t("expCatElectricity");
+        case "WATER":
+          return t("expCatWater");
+        case "TEA":
+          return t("expCatTea");
+        case "LUNCH":
+          return t("expCatLunch");
+        case "OTHER":
+          return t("expCatOther");
+        default:
+          return category;
+      }
+    },
+    [t]
+  );
+
+  async function handleRecordExpense(e: React.FormEvent) {
+    e.preventDefault();
+    if (expSubmitInFlightRef.current || expSubmitting) return;
+    setError(null);
+    setNotice(null);
+
+    if (PAYROLL_MANAGED_CATEGORY_SET.has(expCategory)) {
+      setError(t("salaryGuidanceBanner"));
+      return;
+    }
+
+    const trimmedDesc = expDesc.trim();
+    if (expCategory === "OTHER") {
+      if (trimmedDesc.length < 5 || !/[a-zA-Z0-9\u0D80-\u0DFF]{3,}/.test(trimmedDesc)) {
+        setError(t("otherDescriptionHint"));
+        return;
+      }
+    } else if (trimmedDesc.length < 3) {
+      setError("Please specify valid description (min 3 chars).");
+      return;
+    }
+
+    const trimmedAmt = expAmount.trim();
+    const scaledAmt = parseExactDecimalScaled(trimmedAmt, 2);
+    if (scaledAmt === null || scaledAmt <= 0n || scaledAmt > 999999999999n) {
+      setError("Please enter a valid positive LKR amount (max 2 decimal places).");
+      return;
+    }
+
+    expSubmitInFlightRef.current = true;
+    setExpSubmitting(true);
+    try {
       const rec = await recordOperationalExpense({
         expenseDate: expDate,
         category: expCategory,
-        description: expDesc.trim(),
-        amount: expAmount.trim(),
-        idempotencyKey,
+        description: trimmedDesc,
+        amount: trimmedAmt,
+        idempotencyKey: expIdempotencyKey,
       });
       setExpDesc("");
       setExpAmount("");
+      setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
       setNotice(`Operational expense ${rec.expenseNumber} recorded cleanly.`);
       await loadAll();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed to record expense.");
+    } finally {
+      expSubmitInFlightRef.current = false;
+      setExpSubmitting(false);
     }
   }
 
@@ -535,7 +850,7 @@ export function PayrollPage() {
       : [];
 
   const totalModalAdvances = applicableAdvancesForModal.reduce(
-    (sum, a) => sum + Number(a.amount),
+    (sum, a) => sum + Number(a.effectiveAmount ?? a.amount),
     0
   );
 
@@ -1065,15 +1380,40 @@ export function PayrollPage() {
                   <th className="px-5 py-3 text-right">Amount (LKR)</th>
                   <th className="px-5 py-3">Reason</th>
                   <th className="px-5 py-3">Authorized By</th>
+                  {isOwner && <th className="px-5 py-3 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {advances.map((adv) => (
+                {advances.map((adv) => {
+                  const effStr = adv.effectiveAmount ?? adv.amount;
+                  const isVoided = Boolean(adv.isVoided) || Number(effStr) === 0;
+                  const isAdjusted = !isVoided && effStr !== adv.amount;
+                  return (
                   <tr key={adv.id}>
-                    <td className="px-5 py-3 font-mono font-bold text-[#092547]">{adv.advanceNumber}</td>
+                    <td className="px-5 py-3 font-mono font-bold text-[#092547]">
+                      <div>{adv.advanceNumber}</div>
+                      {adv.isSettledInApprovedPayroll && (
+                        <span className="mt-1 inline-block rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                          {t("settledInPayrollBadge")}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-5 py-3 font-semibold">{adv.workerName} ({adv.workerCode})</td>
                     <td className="px-5 py-3 text-slate-600">{adv.advanceDate}</td>
-                    <td className="px-5 py-3 text-right font-extrabold text-[#092547]">{formatLkr(adv.amount)}</td>
+                    <td className="px-5 py-3 text-right font-extrabold text-[#092547]">
+                      {isVoided || isAdjusted ? (
+                        <div>
+                          <span className="text-xs line-through text-slate-400">
+                            {formatLkr(adv.amount)}
+                          </span>
+                          <div className={isVoided ? "text-rose-700" : "text-amber-800"}>
+                            {isVoided ? t("voidedBadge") : `${t("effectiveAmountLabel")}: ${formatLkr(effStr)}`}
+                          </div>
+                        </div>
+                      ) : (
+                        formatLkr(adv.amount)
+                      )}
+                    </td>
                     <td className="px-5 py-3 text-slate-600">{adv.reason}</td>
                     <td className="px-5 py-3">
                       <div className="flex items-center gap-1.5">
@@ -1094,15 +1434,74 @@ export function PayrollPage() {
                         </span>
                       </div>
                     </td>
+                    {isOwner && (
+                      <td className="px-5 py-3 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {!isVoided && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => openAdjustAdvanceModal(adv, "AMOUNT_CORRECTION")}
+                                className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+                              >
+                                {t("adjustAdvanceBtn")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openAdjustAdvanceModal(adv, "VOID")}
+                                className="rounded-lg border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-100"
+                              >
+                                {t("voidAdvanceBtn")}
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleViewAdvanceAdjustments(adv)}
+                            className="rounded-lg border border-purple-200 bg-purple-50 px-2 py-1 text-[11px] font-bold text-purple-700 hover:bg-purple-100"
+                          >
+                            {t("advanceHistoryBtn")}
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </div>
       ) : tab === "expenses" ? (
-        /* Operating Expenses Tab */
+        /* Operating Expenses Tab — Stage 08 Expense Management */
         <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+            <div>
+              <h2 className="text-base font-extrabold text-[#092547]">
+                {t("expenseManagementTitle")}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {t("salaryGuidanceBanner")}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setTab("periods")}
+                className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#092547] hover:bg-slate-100"
+              >
+                {t("goToSalaryPaymentsBtn")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("advances")}
+                className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-[#092547] hover:bg-slate-100"
+              >
+                {t("goToSalaryAdvancesBtn")}
+              </button>
+            </div>
+          </div>
+
           <form
             onSubmit={handleRecordExpense}
             className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-2 lg:grid-cols-5"
@@ -1115,7 +1514,10 @@ export function PayrollPage() {
                 type="date"
                 required
                 value={expDate}
-                onChange={(e) => setExpDate(e.target.value)}
+                onChange={(e) => {
+                  setExpDate(e.target.value);
+                  setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                }}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
               />
             </div>
@@ -1124,18 +1526,23 @@ export function PayrollPage() {
                 Category
               </label>
               <select
+                aria-label="Expense Category"
                 value={expCategory}
-                onChange={(e) => setExpCategory(e.target.value)}
+                onChange={(e) => {
+                  setExpCategory(e.target.value);
+                  setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                }}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"
               >
-                <option value="FUEL">FUEL</option>
-                <option value="ELECTRICITY">ELECTRICITY</option>
-                <option value="SPARES">SPARES</option>
-                <option value="EXPLOSIVES">EXPLOSIVES</option>
-                <option value="MAINTENANCE">MAINTENANCE</option>
-                <option value="TEA_MEALS">TEA_MEALS</option>
-                <option value="OFFICE">OFFICE</option>
-                <option value="MISC">MISC</option>
+                <option value="FUEL">{t("expCatFuel")}</option>
+                <option value="DRIVER_TIPS">{t("expCatDriverTips")}</option>
+                <option value="ELECTRICITY">{t("expCatElectricity")}</option>
+                <option value="WATER">{t("expCatWater")}</option>
+                <option value="TEA">{t("expCatTea")}</option>
+                <option value="LUNCH">{t("expCatLunch")}</option>
+                <option value="OTHER">{t("expCatOther")}</option>
+                <option value="SALARY_PAYMENTS">{t("expCatSalaryPayments")} (Payroll)</option>
+                <option value="SALARY_ADVANCES">{t("expCatSalaryAdvances")} (Advances)</option>
               </select>
             </div>
             <div>
@@ -1145,10 +1552,17 @@ export function PayrollPage() {
               <input
                 type="text"
                 required
-                minLength={3}
-                placeholder="Expense description"
+                minLength={expCategory === "OTHER" ? 5 : 3}
+                placeholder={
+                  expCategory === "OTHER"
+                    ? t("otherDescriptionHint")
+                    : "Expense description"
+                }
                 value={expDesc}
-                onChange={(e) => setExpDesc(e.target.value)}
+                onChange={(e) => {
+                  setExpDesc(e.target.value);
+                  setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                }}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
               />
             </div>
@@ -1163,19 +1577,111 @@ export function PayrollPage() {
                 required
                 placeholder="Amount (LKR)"
                 value={expAmount}
-                onChange={(e) => setExpAmount(e.target.value)}
+                onChange={(e) => {
+                  setExpAmount(e.target.value);
+                  setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                }}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"
               />
             </div>
             <div className="flex items-end">
               <button
                 type="submit"
-                className="w-full rounded-xl bg-[#092547] px-4 py-2 text-xs font-bold text-white hover:bg-[#103462]"
+                disabled={expSubmitting}
+                className="w-full rounded-xl bg-[#092547] px-4 py-2 text-xs font-bold text-white hover:bg-[#103462] disabled:opacity-50"
               >
-                Record Expense
+                {expSubmitting ? t("recordingExpenseBtn") : "Record Expense"}
               </button>
             </div>
           </form>
+
+          {PAYROLL_MANAGED_CATEGORY_SET.has(expCategory) && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs font-semibold text-amber-900"
+            >
+              <span>{t("salaryGuidanceBanner")}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setTab(expCategory === "SALARY_PAYMENTS" ? "periods" : "advances")
+                }
+                className="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-800"
+              >
+                {expCategory === "SALARY_PAYMENTS"
+                  ? t("goToSalaryPaymentsBtn")
+                  : t("goToSalaryAdvancesBtn")}
+              </button>
+            </div>
+          )}
+
+          {/* Expense History Filters & Totals */}
+          <div className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-5">
+            <input
+              type="text"
+              aria-label="Search Expenses"
+              placeholder={t("expenseSearchPlaceholder")}
+              value={expFilterSearch}
+              onChange={(e) => setExpFilterSearch(e.target.value)}
+              className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+            />
+            <select
+              aria-label="Filter Expense Category"
+              value={expFilterCategory}
+              onChange={(e) => setExpFilterCategory(e.target.value)}
+              className="rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold"
+            >
+              <option value="ALL">{t("allCategoriesOption")}</option>
+              <option value="FUEL">{t("expCatFuel")}</option>
+              <option value="DRIVER_TIPS">{t("expCatDriverTips")}</option>
+              <option value="ELECTRICITY">{t("expCatElectricity")}</option>
+              <option value="WATER">{t("expCatWater")}</option>
+              <option value="TEA">{t("expCatTea")}</option>
+              <option value="LUNCH">{t("expCatLunch")}</option>
+              <option value="OTHER">{t("expCatOther")}</option>
+            </select>
+            <input
+              type="date"
+              aria-label={t("filterDateFromLabel")}
+              value={expFilterDateFrom}
+              onChange={(e) => setExpFilterDateFrom(e.target.value)}
+              className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+            />
+            <input
+              type="date"
+              aria-label={t("filterDateToLabel")}
+              value={expFilterDateTo}
+              onChange={(e) => setExpFilterDateTo(e.target.value)}
+              className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+            />
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs">
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-500">
+                  {t("expenseTotalLabel")} ({filteredExpenses.length} {t("expenseCountLabel")})
+                </div>
+                <div className="font-extrabold text-[#092547]">
+                  {formatLkr(filteredExpenseTotalStr)}
+                </div>
+              </div>
+              {(expFilterSearch ||
+                expFilterCategory !== "ALL" ||
+                expFilterDateFrom ||
+                expFilterDateTo) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpFilterSearch("");
+                    setExpFilterCategory("ALL");
+                    setExpFilterDateFrom("");
+                    setExpFilterDateTo("");
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  {t("clearFiltersBtn")}
+                </button>
+              )}
+            </div>
+          </div>
 
           <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
             <table className="w-full text-left text-xs">
@@ -1187,17 +1693,57 @@ export function PayrollPage() {
                   <th className="px-5 py-3">Description</th>
                   <th className="px-5 py-3 text-right">Amount (LKR)</th>
                   <th className="px-5 py-3">Recorded By</th>
+                  {isOwner && <th className="px-5 py-3 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {expenses.map((ex) => (
+                {filteredExpenses.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={isOwner ? 7 : 6}
+                      className="px-5 py-8 text-center text-xs font-semibold text-slate-500"
+                    >
+                      {t("noExpensesFound")}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredExpenses.map((ex) => {
+                    const effStr = ex.effectiveAmount ?? ex.amount;
+                    const isRev = Boolean(ex.isReversed) || Number(effStr) === 0;
+                    const isAdj = !isRev && effStr !== ex.amount;
+                    return (
                   <tr key={ex.id}>
-                    <td className="px-5 py-3 font-mono font-bold">{ex.expenseNumber}</td>
+                    <td className="px-5 py-3 font-mono font-bold">
+                      <div>{ex.expenseNumber}</div>
+                      {ex.replacedByExpenseNumber && (
+                        <div className="text-[10px] font-normal text-amber-800">
+                          Replaced by {ex.replacedByExpenseNumber}
+                        </div>
+                      )}
+                      {ex.replacedFromExpenseNumber && (
+                        <div className="text-[10px] font-normal text-blue-700">
+                          Replaces {ex.replacedFromExpenseNumber}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-5 py-3">{ex.expenseDate}</td>
-                    <td className="px-5 py-3 font-semibold">{ex.category}</td>
+                    <td className="px-5 py-3 font-semibold">
+                      {getExpenseCategoryLabel(ex.category)}
+                    </td>
                     <td className="px-5 py-3 text-slate-600">{ex.description}</td>
                     <td className="px-5 py-3 text-right font-extrabold text-[#092547]">
-                      {formatLkr(ex.amount)}
+                      {isRev || isAdj ? (
+                        <div>
+                          <span className="text-xs line-through text-slate-400">
+                            {formatLkr(ex.amount)}
+                          </span>
+                          <div className={isRev ? "text-rose-700" : "text-amber-800"}>
+                            {isRev ? t("voidedBadge") : `${t("effectiveAmountLabel")}: ${formatLkr(effStr)}`}
+                          </div>
+                        </div>
+                      ) : (
+                        formatLkr(ex.amount)
+                      )}
                     </td>
                     <td className="px-5 py-3">
                       <div className="flex items-center gap-1.5">
@@ -1218,8 +1764,32 @@ export function PayrollPage() {
                         </span>
                       </div>
                     </td>
+                    {isOwner && (
+                      <td className="px-5 py-3 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {!isRev && (
+                            <button
+                              type="button"
+                              onClick={() => openCorrectExpenseModal(ex)}
+                              className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+                            >
+                              {t("correctExpenseBtn")}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void handleViewExpenseAdjustments(ex)}
+                            className="rounded-lg border border-purple-200 bg-purple-50 px-2 py-1 text-[11px] font-bold text-purple-700 hover:bg-purple-100"
+                          >
+                            {t("expenseHistoryBtn")}
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
-                ))}
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -2224,6 +2794,382 @@ export function PayrollPage() {
                 className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stage 09: Operational Expense Correction Modal (Owner Only) */}
+      {correctingExpense && isOwner && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${t("expenseCorrectionTitle")} ${correctingExpense.expenseNumber}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#092547]/55 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleSaveExpenseCorrection}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-3"
+          >
+            <h3 className="text-base font-extrabold text-[#092547]">
+              {t("expenseCorrectionTitle")} &mdash; {correctingExpense.expenseNumber}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Original expense ({formatLkr(correctingExpense.amount)}) remains immutable. Append a reversal or cash recovery, and optionally link a replacement expense.
+            </p>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <div className="font-bold text-[#092547]">{t("correctionPreviewTitle")}</div>
+              <div className="flex justify-between">
+                <span>{t("originalReferenceLabel")}:</span>
+                <strong>{correctingExpense.expenseNumber}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>{t("originalAmountLabel")}:</span>
+                <strong>{formatLkr(correctingExpense.amount)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>{t("correctionTypeLabel")}:</span>
+                <strong>{expAdjType}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>{t("proposedAdjustmentLabel")}:</span>
+                <strong>{expAdjAmount ? formatLkr(expAdjAmount) : "Rs. 0.00"}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>{t("resultingBalanceLabel")}:</span>
+                <strong>
+                  {(() => {
+                    const effCents = parseExactDecimalScaled(correctingExpense.effectiveAmount ?? correctingExpense.amount, 2) ?? 0n;
+                    const adjCents = parseExactDecimalScaled(expAdjAmount.trim() || "0", 2) ?? 0n;
+                    const nextEff = effCents > adjCents ? effCents - adjCents : 0n;
+                    return formatLkr(formatCentsAsDecimalStr(nextEff));
+                  })()}
+                </strong>
+              </div>
+            </div>
+            {expAdjModalError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs font-semibold text-rose-700">
+                {expAdjModalError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <label className="block font-bold text-slate-600">
+                {t("correctionTypeLabel")}
+                <select
+                  aria-label="Expense Correction Type"
+                  value={expAdjType}
+                  onChange={(e) => {
+                    setExpAdjType(e.target.value as ExpenseAdjustmentType);
+                    setExpAdjIdemKey(`EADJ-${correctingExpense.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold text-[#092547]"
+                >
+                  <option value="ENTRY_REVERSAL">{t("expenseReversalOption")}</option>
+                  <option value="CASH_RECOVERY">{t("expenseCashRecoveryOption")}</option>
+                </select>
+              </label>
+              <label className="block font-bold text-slate-600">
+                Adjustment Amount (LKR)
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  required
+                  value={expAdjAmount}
+                  onChange={(e) => {
+                    setExpAdjAmount(e.target.value);
+                    setExpAdjIdemKey(`EADJ-${correctingExpense.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold text-[#092547]"
+                />
+              </label>
+              <label className="block font-bold text-slate-600">
+                {t("correctionReasonLabel")}
+                <textarea
+                  rows={2}
+                  required
+                  minLength={10}
+                  value={expAdjReason}
+                  onChange={(e) => {
+                    setExpAdjReason(e.target.value);
+                    setExpAdjIdemKey(`EADJ-${correctingExpense.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-[#092547]"
+                />
+              </label>
+              <label className="flex items-center gap-2 font-bold text-[#092547]">
+                <input
+                  type="checkbox"
+                  checked={expIncludeRepl}
+                  onChange={(e) => {
+                    setExpIncludeRepl(e.target.checked);
+                    if (e.target.checked) {
+                      setExpAdjAmount(correctingExpense.effectiveAmount ?? correctingExpense.amount);
+                    }
+                    setExpAdjIdemKey(`EADJ-${correctingExpense.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                  }}
+                />
+                {t("recordReplacementExpenseToggle")}
+              </label>
+              {expIncludeRepl && (
+                <div className="grid gap-2 rounded-xl border border-blue-200 bg-blue-50/50 p-3 sm:grid-cols-2">
+                  <label className="block font-bold text-slate-600">
+                    Replacement Date
+                    <input
+                      type="date"
+                      required
+                      value={expReplDate}
+                      onChange={(e) => setExpReplDate(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                  <label className="block font-bold text-slate-600">
+                    Replacement Category
+                    <select
+                      aria-label="Replacement Expense Category"
+                      value={expReplCategory}
+                      onChange={(e) => setExpReplCategory(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                    >
+                      <option value="FUEL">{t("expCatFuel")}</option>
+                      <option value="DRIVER_TIPS">{t("expCatDriverTips")}</option>
+                      <option value="ELECTRICITY">{t("expCatElectricity")}</option>
+                      <option value="WATER">{t("expCatWater")}</option>
+                      <option value="TEA">{t("expCatTea")}</option>
+                      <option value="LUNCH">{t("expCatLunch")}</option>
+                      <option value="OTHER">{t("expCatOther")}</option>
+                    </select>
+                  </label>
+                  <label className="block font-bold text-slate-600 sm:col-span-2">
+                    Replacement Description
+                    <input
+                      type="text"
+                      required
+                      minLength={3}
+                      value={expReplDesc}
+                      onChange={(e) => setExpReplDesc(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                  <label className="block font-bold text-slate-600 sm:col-span-2">
+                    Replacement Amount (LKR)
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      placeholder="e.g. 1500.00"
+                      value={expReplAmount}
+                      onChange={(e) => setExpReplAmount(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCorrectingExpense(null)}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-600"
+              >
+                {t("cancel")}
+              </button>
+              <button
+                type="submit"
+                disabled={expAdjSubmitting || expAdjReason.trim().length < 10}
+                className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {expAdjSubmitting ? t("saving") : t("confirm")}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Stage 09: Operational Expense Adjustment History Modal (Owner Only) */}
+      {viewingExpAdjs && isOwner && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${t("expenseCorrectionHistoryTitle")} ${viewingExpAdjs.expenseNumber}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#092547]/55 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-2xl space-y-4 rounded-2xl bg-white p-6 shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#092547]">
+              {t("expenseCorrectionHistoryTitle")} &mdash; {viewingExpAdjs.expenseNumber}
+            </h3>
+            {loadingExpAdjs ? (
+              <p className="text-xs text-slate-500">{t("loading")}</p>
+            ) : expAdjsList.length === 0 ? (
+              <p className="text-xs text-slate-500">No adjustments recorded for this expense yet.</p>
+            ) : (
+              <ul className="space-y-2 text-xs">
+                {expAdjsList.map((adj) => (
+                  <li key={adj.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="flex justify-between font-bold text-[#092547]">
+                      <span>{adj.adjustmentNumber} ({adj.adjustmentType})</span>
+                      <span className="text-rose-700">-{formatLkr(adj.adjustmentAmount)}</span>
+                    </div>
+                    <p className="mt-1 text-slate-700">{adj.reason}</p>
+                    {adj.replacementExpenseNumber && (
+                      <p className="mt-1 text-blue-700">Replacement: {adj.replacementExpenseNumber}</p>
+                    )}
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {adj.authorizedByName ?? adj.authorizedByUsername ?? "Owner"} · {formatColomboDateTime(adj.createdAt)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setViewingExpAdjs(null)}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-600"
+              >
+                {t("close")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stage 09: Worker Advance Correction Modal (Owner Only) */}
+      {adjustingAdvance && isOwner && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${t("advanceCorrectionTitle")} ${adjustingAdvance.advanceNumber}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#092547]/55 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleSaveAdvanceAdjustment}
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-3"
+          >
+            <h3 className="text-base font-extrabold text-[#092547]">
+              {t("advanceCorrectionTitle")} &mdash; {adjustingAdvance.advanceNumber}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Original advance ({formatLkr(adjustingAdvance.amount)}) for {adjustingAdvance.workerName} remains immutable. Corrections are blocked automatically if incorporated into APPROVED payroll.
+            </p>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <div className="font-bold text-[#092547]">{t("correctionPreviewTitle")}</div>
+              <div className="flex justify-between">
+                <span>{t("originalReferenceLabel")}:</span>
+                <strong>{adjustingAdvance.advanceNumber}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>{t("originalAmountLabel")}:</span>
+                <strong>{formatLkr(adjustingAdvance.effectiveAmount ?? adjustingAdvance.amount)}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>{t("correctionTypeLabel")}:</span>
+                <strong>{advAdjType}</strong>
+              </div>
+              <div className="flex justify-between">
+                <span>{t("resultingBalanceLabel")}:</span>
+                <strong>{advAdjType === "VOID" ? "Rs. 0.00" : formatLkr(advAdjAmount || "0.00")}</strong>
+              </div>
+            </div>
+            {advAdjModalError && (
+              <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs font-semibold text-rose-700">
+                {advAdjModalError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              {advAdjType === "AMOUNT_CORRECTION" && (
+                <label className="block font-bold text-slate-600">
+                  Corrected Advance Amount (LKR)
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    value={advAdjAmount}
+                    onChange={(e) => {
+                      setAdvAdjAmount(e.target.value);
+                      setAdvAdjIdemKey(`AADJ-${adjustingAdvance.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                    }}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold text-[#092547]"
+                  />
+                </label>
+              )}
+              <label className="block font-bold text-slate-600">
+                {t("correctionReasonLabel")}
+                <textarea
+                  rows={2}
+                  required
+                  minLength={10}
+                  value={advAdjReason}
+                  onChange={(e) => {
+                    setAdvAdjReason(e.target.value);
+                    setAdvAdjIdemKey(`AADJ-${adjustingAdvance.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                  }}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-[#092547]"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setAdjustingAdvance(null)}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-600"
+              >
+                {t("cancel")}
+              </button>
+              <button
+                type="submit"
+                disabled={advAdjSubmitting || advAdjReason.trim().length < 10}
+                className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {advAdjSubmitting ? t("saving") : t("confirm")}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Stage 09: Worker Advance Adjustment History Modal (Owner Only) */}
+      {viewingAdvAdjs && isOwner && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${t("advanceCorrectionHistoryTitle")} ${viewingAdvAdjs.advanceNumber}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#092547]/55 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-2xl space-y-4 rounded-2xl bg-white p-6 shadow-2xl">
+            <h3 className="text-base font-extrabold text-[#092547]">
+              {t("advanceCorrectionHistoryTitle")} &mdash; {viewingAdvAdjs.advanceNumber}
+            </h3>
+            {loadingAdvAdjs ? (
+              <p className="text-xs text-slate-500">{t("loading")}</p>
+            ) : advAdjsList.length === 0 ? (
+              <p className="text-xs text-slate-500">No adjustments recorded for this advance yet.</p>
+            ) : (
+              <ul className="space-y-2 text-xs">
+                {advAdjsList.map((adj) => (
+                  <li key={adj.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="flex justify-between font-bold text-[#092547]">
+                      <span>{adj.adjustmentNumber} ({adj.adjustmentType})</span>
+                      <span>{formatLkr(adj.priorEffectiveAmount)} &rarr; {formatLkr(adj.correctedAmount)}</span>
+                    </div>
+                    <p className="mt-1 text-slate-700">{adj.reason}</p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      {adj.authorizedByName ?? adj.authorizedByUsername ?? "Owner"} · {formatColomboDateTime(adj.createdAt)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setViewingAdvAdjs(null)}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-600"
+              >
+                {t("close")}
               </button>
             </div>
           </div>

@@ -1,5 +1,8 @@
 import type { Pool, PoolClient } from "pg";
-import type { OperationalApprovalStatus } from "../approvals/approvals.repository.js";
+import type {
+  OperationalApprovalStatus,
+  OperationalCorrectionType,
+} from "../approvals/approvals.repository.js";
 import type { MachineDto, MachineWorkLogDto } from "./machines.types.js";
 
 export type DbClient = Pool | PoolClient;
@@ -41,6 +44,10 @@ interface MachineLogRow {
   reviewed_at: Date | null;
   review_reason: string | null;
   updated_at: Date;
+  correction_number?: string | null;
+  correction_type?: OperationalCorrectionType | null;
+  correction_reason?: string | null;
+  replacement_record_id?: string | number | null;
 }
 
 function toDateOnly(v: Date | string): string {
@@ -103,19 +110,46 @@ function mapMachineLogRow(row: MachineLogRow): MachineWorkLogDto {
     reviewedAt: row.reviewed_at ? row.reviewed_at.toISOString() : null,
     reviewReason: row.review_reason,
     updatedAt: row.updated_at.toISOString(),
+    isSuperseded: Boolean(row.correction_number),
+    correctionNumber: row.correction_number ?? null,
+    correctionType: row.correction_type ?? null,
+    correctionReason: row.correction_reason ?? null,
+    replacementRecordId:
+      row.replacement_record_id !== null && row.replacement_record_id !== undefined
+        ? Number(row.replacement_record_id)
+        : null,
   };
 }
 
 export async function listMachines(
   client: DbClient,
-  includeInactive = false
+  options: boolean | { includeInactive?: boolean; search?: string; isActive?: boolean } = false
 ): Promise<MachineDto[]> {
-  const whereSql = includeInactive ? "" : "WHERE is_active = true";
+  const opts = typeof options === "boolean" ? { includeInactive: options } : options;
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (opts.isActive !== undefined) {
+    params.push(opts.isActive);
+    conditions.push(`is_active = $${params.length}`);
+  } else if (!opts.includeInactive) {
+    conditions.push("is_active = true");
+  }
+
+  if (opts.search && opts.search.trim().length > 0) {
+    params.push(`%${opts.search.trim()}%`);
+    conditions.push(
+      `(machine_code ILIKE $${params.length} OR machine_name ILIKE $${params.length} OR machine_type ILIKE $${params.length})`
+    );
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
   const res = await client.query<MachineRow>(
     `SELECT id, machine_code, machine_name, machine_type, description, is_active, created_at
      FROM public.machines
      ${whereSql}
-     ORDER BY LOWER(machine_name) ASC, id ASC`
+     ORDER BY LOWER(machine_name) ASC, id ASC`,
+    params
   );
   return res.rows.map(mapMachineRow);
 }
@@ -235,12 +269,18 @@ export async function listMachineWorkLogs(
        ml.remarks, ml.entered_by_user_id, eu.full_name AS entered_by_name,
        ml.approval_status, ml.version, ml.submitted_at,
        ml.reviewed_by_owner_id, ru.full_name AS reviewed_by_name, ml.reviewed_at, ml.review_reason,
-       ml.updated_at
+       ml.updated_at,
+       orc.correction_number,
+       orc.correction_type,
+       orc.reason AS correction_reason,
+       orc.replacement_record_id
      FROM public.machine_work_logs ml
      JOIN public.machines m ON m.id = ml.machine_id
      LEFT JOIN public.workers w ON w.id = ml.operator_worker_id
      JOIN public.users eu ON eu.id = ml.entered_by_user_id
      LEFT JOIN public.users ru ON ru.id = ml.reviewed_by_owner_id
+     LEFT JOIN public.operational_record_corrections orc
+       ON orc.record_type = 'MACHINE_LOG' AND orc.original_record_id = ml.id
      ${whereSql}
      ORDER BY ml.work_date DESC, ml.id DESC
      LIMIT $${params.length}`,
@@ -268,12 +308,18 @@ export async function findMachineWorkLogById(
        ml.remarks, ml.entered_by_user_id, eu.full_name AS entered_by_name,
        ml.approval_status, ml.version, ml.submitted_at,
        ml.reviewed_by_owner_id, ru.full_name AS reviewed_by_name, ml.reviewed_at, ml.review_reason,
-       ml.updated_at
+       ml.updated_at,
+       orc.correction_number,
+       orc.correction_type,
+       orc.reason AS correction_reason,
+       orc.replacement_record_id
      FROM public.machine_work_logs ml
      JOIN public.machines m ON m.id = ml.machine_id
      LEFT JOIN public.workers w ON w.id = ml.operator_worker_id
      JOIN public.users eu ON eu.id = ml.entered_by_user_id
      LEFT JOIN public.users ru ON ru.id = ml.reviewed_by_owner_id
+     LEFT JOIN public.operational_record_corrections orc
+       ON orc.record_type = 'MACHINE_LOG' AND orc.original_record_id = ml.id
      WHERE ml.id = $1
      ${lockClause}`,
     [id]
@@ -302,13 +348,19 @@ export async function findAdjacentMachineIntervals(
     end_time: string;
     crosses_midnight: boolean;
   }>(
-    `SELECT id, work_date::text AS work_date, start_time::text AS start_time,
-            end_time::text AS end_time, crosses_midnight
-     FROM public.machine_work_logs
-     WHERE machine_id = $1
-       AND approval_status <> 'CANCELLED'
-       AND work_date BETWEEN ($2::date - INTERVAL '1 day')::date AND ($2::date + INTERVAL '1 day')::date
-       AND ($3::bigint IS NULL OR id <> $3)`,
+    `SELECT ml.id, ml.work_date::text AS work_date, ml.start_time::text AS start_time,
+            ml.end_time::text AS end_time, ml.crosses_midnight
+     FROM public.machine_work_logs ml
+     WHERE ml.machine_id = $1
+       AND ml.approval_status <> 'CANCELLED'
+       AND NOT EXISTS (
+         SELECT 1
+         FROM public.operational_record_corrections orc
+         WHERE orc.record_type = 'MACHINE_LOG'
+           AND orc.original_record_id = ml.id
+       )
+       AND ml.work_date BETWEEN ($2::date - INTERVAL '1 day')::date AND ($2::date + INTERVAL '1 day')::date
+       AND ($3::bigint IS NULL OR ml.id <> $3)`,
     [machineId, workDate, excludeId ?? null]
   );
   return res.rows.map((r) => ({

@@ -6,6 +6,7 @@ import { useLanguage } from "../../../i18n/LanguageContext.tsx";
 import type { InvoiceSummary } from "../../../types/billing.ts";
 import {
   formatColomboDateTime,
+  formatInvoiceVehicleHeaderBadge,
   formatLkr,
 } from "../../../utils/formatters.ts";
 
@@ -160,7 +161,7 @@ export function InvoiceHistoryPage({
                       <div>{inv.invoiceNumber}</div>
                       {inv.vehicleCategory && (
                         <span className="inline-flex rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-[#124f8c]">
-                          {inv.vehicleCategory === "TRACTOR" ? "🚜 Tractor" : "🚚 Tipper"}
+                          {formatInvoiceVehicleHeaderBadge(inv.vehicleCategory)}
                         </span>
                       )}
                     </td>

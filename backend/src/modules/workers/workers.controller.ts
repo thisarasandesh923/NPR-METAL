@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { UnauthorizedError, ValidationError } from "../../errors/appError.js";
 import type { OperationalApprovalStatus } from "../approvals/approvals.repository.js";
+import type { EmploymentStatus } from "./workers.types.js";
 import type { WorkersService } from "./workers.service.js";
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -50,6 +51,13 @@ const reviewSchema = z.object({
   expectedVersion: z.number().int().positive(),
 });
 
+const correctAttendanceSchema = z.object({
+  correctionType: z.enum(["VOID", "REPLACEMENT"]),
+  reason: z.string().trim().min(10).max(500),
+  idempotencyKey: z.string().trim().min(16).max(64),
+  replacement: attendancePayloadSchema.optional(),
+});
+
 function parseIdParam(raw: string | string[] | undefined, label: string): number {
   const s = Array.isArray(raw) ? raw[0] : raw;
   const num = Number(s);
@@ -64,8 +72,24 @@ export class WorkersController {
 
   listWorkers = async (req: Request, res: Response): Promise<void> => {
     const includeInactive = req.query.includeInactive === "true";
-    const workers = await this.workersService.getWorkers(includeInactive);
+    const search = typeof req.query.search === "string" ? req.query.search.trim() : undefined;
+    const rawStatus = typeof req.query.status === "string" ? req.query.status.trim() : undefined;
+    const status =
+      rawStatus === "ACTIVE" || rawStatus === "INACTIVE" || rawStatus === "ON_LEAVE"
+        ? (rawStatus as EmploymentStatus)
+        : undefined;
+    const workers = await this.workersService.getWorkers({
+      includeInactive,
+      search,
+      status,
+    });
     res.status(200).json({ success: true, data: { workers } });
+  };
+
+  getWorkerHistory = async (req: Request, res: Response): Promise<void> => {
+    const workerId = parseIdParam(req.params.id, "worker id");
+    const history = await this.workersService.getWorkerHistory(workerId);
+    res.status(200).json({ success: true, data: { history } });
   };
 
   createWorker = async (req: Request, res: Response): Promise<void> => {
@@ -180,6 +204,21 @@ export class WorkersController {
       ipAddress,
     });
     res.status(200).json({ success: true, data: { attendance: record } });
+  };
+
+  correctAttendance = async (req: Request, res: Response): Promise<void> => {
+    if (!req.auth) throw new UnauthorizedError();
+    const id = parseIdParam(req.params.id, "attendance id");
+    const parsed = correctAttendanceSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.issues[0]?.message ?? "Invalid correction payload.");
+    }
+    const ipAddress = (req.ip || req.socket.remoteAddress || "unknown").slice(0, 45);
+    const result = await this.workersService.correctApprovedAttendance(id, parsed.data, {
+      ownerUserId: req.auth.user.id,
+      ipAddress,
+    });
+    res.status(201).json({ success: true, data: result });
   };
 }
 

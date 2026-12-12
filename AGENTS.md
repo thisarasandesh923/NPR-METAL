@@ -81,8 +81,8 @@
 
 ### 4.4 Authorization & Query Safety
 - Enforce role-based access control (RBAC) on the server. Never rely on client-side UI visibility.
-  - Cashiers: Create invoices, view invoice history, search customers, record cash payments against unpaid balances.
-  - Owner: All cashier actions + price management, payment adjustments, business reports, cash reconciliation, and audit logs.
+  - Cashiers: Create invoices, view invoice history, search customers, record cash payments against unpaid balances, add variable materials, activate/deactivate fully configured materials, update variable material prices, and edit **initialized** fixed material prices (always with a valid mandatory business reason >= 5 chars). Denied: initializing/confirming fixed material prices (`6×9`, `Metal Grey`), modifying pricing classification (`VARIABLE`/`FIXED`), viewing material price history or activity audit logs, payment adjustments, credit notes, and Owner business reports.
+  - Owner: All cashier actions + **fixed-price initialization/confirmation** (`POST /api/materials/:id/initialize-fixed-price`), material price & activity audit logs (`GET /api/materials/price-history`, `GET /api/materials/activity`), payment adjustments, business reports, cash reconciliation, and system audit logs.
 - All database queries must use **parameterized placeholders (`$1, $2`)**. Dynamic SQL string concatenation is strictly forbidden.
 - Error handling must be centralized. Never leak internal SQL error codes, schema details, or stack traces to HTTP clients.
 

@@ -144,11 +144,38 @@ describe("Phase 4 Billing MVP — Frontend Invoice, Payment, A5 Print & Owner Vi
         });
       }
 
-      if (url === "/api/invoices" && init?.method === "POST") {
+      if (url === "/api/invoice-intents" && init?.method === "POST") {
         const hdrs = init.headers as Record<string, string>;
         assert.equal(hdrs["X-Requested-With"], "XMLHttpRequest");
         assert.equal(init.credentials, "include");
         captured.issueBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return jsonResponse(201, {
+          success: true,
+          data: {
+            recovered: false,
+            intent: {
+              id: "intent-42",
+              status: "DRAFT",
+              revision: 1,
+              requestHash: "a".repeat(64),
+            },
+          },
+        });
+      }
+
+      if (url === "/api/invoice-intents/intent-42" && init?.method === "PATCH") {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            id: "intent-42",
+            status: "READY",
+            revision: 2,
+            requestHash: "a".repeat(64),
+          },
+        });
+      }
+
+      if (url === "/api/invoice-intents/intent-42/submit" && init?.method === "POST") {
         savedInvoice = {
           id: 42,
           invoiceNumber: "NPR-INV-000042",
@@ -193,17 +220,84 @@ describe("Phase 4 Billing MVP — Frontend Invoice, Payment, A5 Print & Owner Vi
             },
           ],
         };
-        return jsonResponse(201, {
+        return jsonResponse(200, {
           success: true,
-          data: { invoice: savedInvoice, replayed: false },
+          data: {
+            replayed: false,
+            intent: { id: "intent-42", status: "COMMITTED", revision: 2, requestHash: "a".repeat(64) },
+            invoice: savedInvoice,
+          },
         });
       }
 
-      if (url === "/api/payments" && init?.method === "POST") {
+      if (url.startsWith("/api/payment-intents/unresolved")) {
+        return jsonResponse(200, {
+          success: true,
+          data: { intents: [], otherCashierReadyWarning: { hasOtherCashierReadyIntent: false, count: 0, oldestReadyAt: null } },
+        });
+      }
+
+      if (url === "/api/payment-intents" && init?.method === "POST") {
         const hdrs = init.headers as Record<string, string>;
         assert.equal(hdrs["X-Requested-With"], "XMLHttpRequest");
         assert.equal(init.credentials, "include");
-        captured.paymentBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        captured.paymentBody = {
+          ...body,
+          amount: body.paymentAmount,
+          idempotencyKey: body.clientIntentKey,
+        };
+        return jsonResponse(201, {
+          success: true,
+          data: {
+            recovered: false,
+            intent: {
+              id: "intent-42",
+              clientIntentKey: body.clientIntentKey,
+              customerId: 7,
+              createdByUserId: "c-1",
+              allocationMode: "SINGLE",
+              paymentAmount: "19000.00",
+              cashTendered: "19000.00",
+              plannedAllocations: [{ invoiceId: 42, amount: "19000.00", expectedBalanceDue: "19000.00" }],
+              requestHash: "b".repeat(64),
+              revision: 1,
+              status: "DRAFT",
+              readyAt: null,
+              expiresAt: "2099-01-01T00:00:00Z",
+              isExpired: false,
+              isAgedReady: false,
+              needsOwnerReview: false,
+              committedBatchId: null,
+              committedAt: null,
+              cancelledByUserId: null,
+              cancelledAt: null,
+              cancellationReason: null,
+              cashReconciliationDecision: null,
+              supersededByIntentId: null,
+              createdAt: "2026-11-12T14:04:00.000Z",
+              updatedAt: "2026-11-12T14:04:00.000Z",
+            },
+          },
+        });
+      }
+
+      if (url === "/api/payment-intents/intent-42" && init?.method === "PATCH") {
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            otherCashierReadyWarning: { hasOtherCashierReadyIntent: false, count: 0, oldestReadyAt: null },
+            intent: {
+              id: "intent-42",
+              status: "READY",
+              revision: 2,
+              requestHash: "b".repeat(64),
+            },
+          },
+        });
+      }
+
+      if (url === "/api/payment-intents/intent-42/submit" && init?.method === "POST") {
         const newPayment = {
           id: 12,
           receiptNumber: "NPR-REC-000012",
@@ -222,9 +316,17 @@ describe("Phase 4 Billing MVP — Frontend Invoice, Payment, A5 Print & Owner Vi
           paymentStatus: "PAID",
           payments: [...savedInvoice!.payments, newPayment],
         };
-        return jsonResponse(201, {
+        return jsonResponse(200, {
           success: true,
-          data: { payment: newPayment, invoice: savedInvoice, replayed: false },
+          data: {
+            replayed: false,
+            intent: { id: "intent-42", status: "COMMITTED", committedBatchId: 12 },
+            receipt: {
+              collectionBatchId: 12,
+              collectionNumber: "NPR-COL-000012",
+              allocations: [{ paymentId: 12, receiptNumber: "NPR-REC-000012", invoiceId: 42 }],
+            },
+          },
         });
       }
 
@@ -295,11 +397,13 @@ describe("Phase 4 Billing MVP — Frontend Invoice, Payment, A5 Print & Owner Vi
       await flush();
     });
 
-    // Verify invoice issue request did not send client unit prices and sent UUID idempotencyKey
+    // Verify invoice issue request did not send client unit prices, omits global category, and sends per-item category + UUID clientIntentKey
     assert.ok(captured.issueBody);
-    assert.equal(typeof captured.issueBody.idempotencyKey, "string");
-    assert.ok((captured.issueBody.idempotencyKey as string).length >= 16);
-    assert.equal(captured.issueBody.vehicleCategory, "TRACTOR");
+    assert.equal(typeof captured.issueBody.clientIntentKey, "string");
+    assert.ok((captured.issueBody.clientIntentKey as string).length >= 16);
+    assert.equal(captured.issueBody.vehicleCategory, undefined);
+    const sentItems = captured.issueBody.items as Array<{ vehicleCategory?: string }>;
+    assert.equal(sentItems[0].vehicleCategory, "TRACTOR");
 
     // Verify confirmed persisted view & A5 print section render
     assert.match(container.textContent ?? "", /NPR-INV-000042/);

@@ -19,6 +19,7 @@ const SCREEN_NAV_KEYS: Record<AppScreen, keyof Translations> = {
   "cashier-dashboard": "navCashierDashboard",
   "new-invoice": "navNewInvoice",
   invoices: "navInvoiceHistory",
+  "outstanding-collections": "navOutstandingCollections",
   customers: "navCustomers",
   "daily-operations": "navDailyOperations",
   "owner-dashboard": "navOwnerDashboard",
@@ -27,6 +28,7 @@ const SCREEN_NAV_KEYS: Record<AppScreen, keyof Translations> = {
   "workers-machines": "navWorkersMachines",
   payroll: "navPayroll",
   "invoice-detail": "invoiceDetailTitle",
+  "cashier-admin": "cashierAdminTitle",
 };
 
 function getInitials(fullName: string): string {
@@ -71,9 +73,11 @@ export function Sidebar({
         }`}
       >
         <div className="flex h-[92px] items-center gap-3 border-b border-white/10 px-6">
-          <div className="brand-mark" aria-hidden="true">
-            <span>N</span>
-          </div>
+          <img
+            src="/icon-192.png"
+            alt="NPR Metal Crusher"
+            className="h-11 w-11 shrink-0 rounded-xl object-cover shadow-sm"
+          />
           <div>
             <p className="text-[19px] font-extrabold tracking-[0.02em]">
               NPR <span className="text-[#f58220]">METAL</span>
@@ -84,7 +88,7 @@ export function Sidebar({
           </div>
           <button
             type="button"
-            className="ml-auto rounded-lg p-2 text-blue-100 hover:bg-white/10 lg:hidden"
+            className="ml-auto flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-2 text-blue-100 hover:bg-white/10 lg:hidden"
             onClick={onClose}
             aria-label="Close menu"
           >
@@ -117,6 +121,7 @@ export function Sidebar({
                 <button
                   key={item.label}
                   type="button"
+                  aria-current={active ? "page" : undefined}
                   onClick={() => {
                     onNavigate(item.screen);
                     onClose();

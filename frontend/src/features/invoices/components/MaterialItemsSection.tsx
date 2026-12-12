@@ -2,21 +2,31 @@ import { Icon } from "../../../components/ui/Icon.tsx";
 import { useLanguage } from "../../../i18n/LanguageContext.tsx";
 import type { MaterialCatalogItem, VehicleCategory } from "../../../types/billing.ts";
 import { formatLkr } from "../../../utils/formatters.ts";
-import { getMaterialVehiclePrice } from "../hooks/useInvoiceForm.ts";
+import {
+  centsToNumber,
+  computeExactLineTotalCents,
+} from "../../../utils/invoiceCalculator.ts";
+import {
+  getMaterialVehiclePrice,
+  isFixedLoadMaterial,
+} from "../hooks/useInvoiceForm.ts";
 
 export interface InvoiceLineDraft {
   rowKey: number;
   materialId: number;
+  vehicleCategory: VehicleCategory;
   quantity: string;
 }
 
 interface MaterialItemsSectionProps {
   materials: MaterialCatalogItem[];
   items: InvoiceLineDraft[];
-  vehicleCategory: VehicleCategory;
-  onSelectVehicleCategory: (cat: VehicleCategory) => void;
   unconfiguredWarning?: string | null;
   onUpdateMaterial: (rowKey: number, materialId: number) => void;
+  onUpdateVehicleCategory: (
+    rowKey: number,
+    vehicleCategory: VehicleCategory
+  ) => void;
   onUpdateQuantity: (rowKey: number, quantity: string) => void;
   onAddItem: () => void;
   onRemoveItem: (rowKey: number) => void;
@@ -26,10 +36,9 @@ interface MaterialItemsSectionProps {
 export function MaterialItemsSection({
   materials,
   items,
-  vehicleCategory,
-  onSelectVehicleCategory,
   unconfiguredWarning,
   onUpdateMaterial,
+  onUpdateVehicleCategory,
   onUpdateQuantity,
   onAddItem,
   onRemoveItem,
@@ -54,56 +63,6 @@ export function MaterialItemsSection({
         </div>
       </div>
 
-      {/* Selling Price Category Selector: TRACTOR vs TIPPER */}
-      <div className="border-b border-slate-100 bg-[#fbfcfd] px-4 py-3 sm:px-6">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <span className="text-xs font-extrabold uppercase tracking-wider text-[#092547]">
-              {t("sellingPriceCategory")}
-            </span>
-            <p className="text-[11px] text-slate-500">
-              {t("sellingPriceCategorySubtitle")}
-            </p>
-          </div>
-          <div
-            className="inline-flex rounded-xl border border-slate-300 bg-white p-1 shadow-sm"
-            role="radiogroup"
-            aria-label={t("sellingPriceCategory")}
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={vehicleCategory === "TRACTOR"}
-              disabled={disabled}
-              onClick={() => onSelectVehicleCategory("TRACTOR")}
-              className={`flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
-                vehicleCategory === "TRACTOR"
-                  ? "bg-[#124f8c] text-white shadow-sm"
-                  : "text-slate-600 hover:text-[#092547]"
-              }`}
-            >
-              <span>🚜</span>
-              <span>{t("vehicleCategoryTractor")}</span>
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={vehicleCategory === "TIPPER"}
-              disabled={disabled}
-              onClick={() => onSelectVehicleCategory("TIPPER")}
-              className={`flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold transition ${
-                vehicleCategory === "TIPPER"
-                  ? "bg-[#124f8c] text-white shadow-sm"
-                  : "text-slate-600 hover:text-[#092547]"
-              }`}
-            >
-              <span>🚚</span>
-              <span>{t("vehicleCategoryTipper")}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       {unconfiguredWarning && (
         <div
           role="alert"
@@ -120,6 +79,7 @@ export function MaterialItemsSection({
             <tr className="bg-[#f8fafc] text-left">
               <th className="w-14">#</th>
               <th>{t("materialCol")}</th>
+              <th>{t("vehicleCol")}</th>
               <th>{t("quantityCol")}</th>
               <th>{t("unitPriceCol")}</th>
               <th className="text-right">{t("lineTotalCol")}</th>
@@ -129,19 +89,29 @@ export function MaterialItemsSection({
           <tbody>
             {items.map((item, index) => {
               const mat = materialsById.get(item.materialId);
-              const unitPriceStr = getMaterialVehiclePrice(mat, vehicleCategory);
+              const isFixedLoad = isFixedLoadMaterial(mat);
+              const unitPriceStr = getMaterialVehiclePrice(
+                mat,
+                item.vehicleCategory
+              );
               const isConfigured =
                 unitPriceStr !== null &&
                 unitPriceStr !== undefined &&
                 unitPriceStr.trim() !== "" &&
                 Number.isFinite(Number(unitPriceStr)) &&
                 Number(unitPriceStr) > 0;
-              const unitPrice = isConfigured ? Number(unitPriceStr) : 0;
-              const qtyNum = Number(item.quantity);
-              const previewTotal =
-                isConfigured && Number.isFinite(qtyNum) && qtyNum > 0
-                  ? Math.round(qtyNum * unitPrice * 100) / 100
-                  : 0;
+              const previewTotalCents = isConfigured
+                ? computeExactLineTotalCents(
+                    item.quantity,
+                    unitPriceStr,
+                    isFixedLoad ? 2 : 3
+                  )
+                : 0n;
+              const previewTotal = centsToNumber(previewTotalCents);
+              const unitSuffix = isFixedLoad ? t("loadUnitLabel") : "ft³";
+              const priceUnitLabel = isFixedLoad
+                ? `/ ${t("loadUnitLabel")}`
+                : "/ ft³";
 
               return (
                 <tr key={item.rowKey} className="border-t border-slate-100">
@@ -164,30 +134,63 @@ export function MaterialItemsSection({
                         </option>
                       ))}
                     </select>
+                    {isFixedLoad && (
+                      <span className="mt-1 inline-flex items-center rounded-full bg-purple-50 px-2 py-0.5 text-[10px] font-bold text-purple-800">
+                        Fixed Price per Load
+                      </span>
+                    )}
                   </td>
                   <td>
-                    <div className="relative w-40">
+                    <select
+                      aria-label={`Vehicle category for item ${index + 1}`}
+                      data-item-vehicle={index + 1}
+                      disabled={disabled}
+                      className="table-control min-w-36"
+                      value={item.vehicleCategory}
+                      onChange={(event) =>
+                        onUpdateVehicleCategory(
+                          item.rowKey,
+                          event.target.value as VehicleCategory
+                        )
+                      }
+                    >
+                      <option value="TRACTOR">Tractor (ට්‍රැක්ටර්)</option>
+                      <option value="TIPPER">Tipper (ටිපර්)</option>
+                    </select>
+                  </td>
+                  <td>
+                    <div className="relative w-44">
                       <input
-                        aria-label={`Quantity in cubic feet for item ${index + 1}`}
+                        aria-label={
+                          isFixedLoad
+                            ? `Quantity in loads for item ${index + 1}`
+                            : `Quantity in cubic feet for item ${index + 1}`
+                        }
                         data-item-quantity={index + 1}
                         disabled={disabled}
-                        className="table-control w-full pr-11"
+                        className="table-control w-full pr-14"
                         type="number"
-                        min="0.001"
-                        step="0.001"
+                        min={isFixedLoad ? "0.01" : "0.001"}
+                        max={isFixedLoad ? "100.00" : undefined}
+                        step={isFixedLoad ? "0.01" : "0.001"}
                         value={item.quantity}
                         onChange={(event) =>
                           onUpdateQuantity(item.rowKey, event.target.value)
                         }
                       />
-                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
-                        ft³
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500">
+                        {unitSuffix}
                       </span>
                     </div>
+                    {isFixedLoad && (
+                      <p className="mt-1 text-[10px] font-medium text-slate-500">
+                        0.01 – 100.00 Load (max 2 decimals)
+                      </p>
+                    )}
                   </td>
                   <td>
                     <div
-                      className={`table-control locked-price flex w-44 items-center gap-1.5 px-3 ${
+                      className={`table-control locked-price flex w-52 items-center gap-1.5 px-3 ${
                         !isConfigured ? "border-amber-400 bg-amber-50/50" : ""
                       }`}
                     >
@@ -207,6 +210,11 @@ export function MaterialItemsSection({
                         readOnly
                         aria-label={`${mat?.name ?? "Material"} unit price`}
                       />
+                      {isConfigured && (
+                        <span className="shrink-0 select-none text-[10px] font-bold text-slate-500">
+                          {priceUnitLabel}
+                        </span>
+                      )}
                       <Icon
                         name="lock"
                         className="h-3.5 w-3.5 shrink-0 text-slate-400"

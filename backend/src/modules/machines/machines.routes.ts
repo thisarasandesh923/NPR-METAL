@@ -21,6 +21,7 @@ export function createMachinesRouters(
   machineLogsRouter.post("/:id/submit", requireAuth, requireRole("OWNER", "CASHIER"), controller.submitLog);
   machineLogsRouter.post("/:id/cancel", requireAuth, requireRole("OWNER", "CASHIER"), controller.cancelLog);
   machineLogsRouter.post("/:id/review", requireAuth, requireRole("OWNER"), controller.reviewLog);
+  machineLogsRouter.post("/:id/correct", requireAuth, requireRole("OWNER"), controller.correctLog);
 
   return { machinesRouter, machineLogsRouter };
 }

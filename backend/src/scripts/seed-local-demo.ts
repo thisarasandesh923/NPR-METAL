@@ -233,8 +233,14 @@ async function main(): Promise<void> {
         [inv1.rows[0].id]
       );
       await client.query(
-        `INSERT INTO public.payments (invoice_id, cashier_user_id, amount, payment_method, idempotency_key, notes)
-         VALUES ($1, $2, 20000.00, 'CASH', 'demo-seed-pay-0001', 'Initial advance cash deposit')`,
+        `INSERT INTO public.payments (
+           invoice_id, cashier_user_id, amount, payment_method, idempotency_key, notes,
+           previous_balance_snapshot, resulting_balance_snapshot,
+           effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+         )
+         SELECT $1, $2, 20000.00, 'CASH', 'demo-seed-pay-0001', 'Initial advance cash deposit',
+                40500.00, 20500.00, 40500.00, u.full_name, 1
+         FROM public.users u WHERE u.id = $2`,
         [inv1.rows[0].id, cashierId]
       );
 
@@ -268,8 +274,14 @@ async function main(): Promise<void> {
         [inv2.rows[0].id]
       );
       await client.query(
-        `INSERT INTO public.payments (invoice_id, cashier_user_id, amount, payment_method, idempotency_key, notes)
-         VALUES ($1, $2, 27500.00, 'CASH', 'demo-seed-pay-0002', 'Full cash payment for tractor delivery')`,
+        `INSERT INTO public.payments (
+           invoice_id, cashier_user_id, amount, payment_method, idempotency_key, notes,
+           previous_balance_snapshot, resulting_balance_snapshot,
+           effective_invoice_liability_snapshot, received_by_name_snapshot, snapshot_version
+         )
+         SELECT $1, $2, 27500.00, 'CASH', 'demo-seed-pay-0002', 'Full cash payment for tractor delivery',
+                27500.00, 0.00, 27500.00, u.full_name, 1
+         FROM public.users u WHERE u.id = $2`,
         [inv2.rows[0].id, cashierId]
       );
     }

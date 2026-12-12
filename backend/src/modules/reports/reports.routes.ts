@@ -25,6 +25,48 @@ export function createReportsRouter(
   );
 
   router.get(
+    "/financial/trends",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.financialTrends
+  );
+
+  router.get(
+    "/financial/drill-down/sales",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.salesDrillDown
+  );
+
+  router.get(
+    "/financial/drill-down/receipts",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.receiptsDrillDown
+  );
+
+  router.get(
+    "/financial/drill-down/outstanding",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.outstandingDrillDown
+  );
+
+  router.get(
+    "/financial/drill-down/expenses",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.expensesDrillDown
+  );
+
+  router.get(
+    "/financial/drill-down/cash-flow",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.cashFlowDrillDown
+  );
+
+  router.get(
     "/operations",
     requireAuth,
     requireRole("OWNER"),

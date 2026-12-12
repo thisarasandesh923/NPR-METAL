@@ -2,10 +2,69 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const migrationsDir = path.resolve(__dirname, "../../../database/migrations");
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const defaultMigrationsDir = path.resolve(__dirname, "../../../database/migrations");
 
-async function checkMigrations(): Promise<void> {
+export interface MigrationValidationSummary {
+  files: string[];
+  tableCount: number;
+  indexCount: number;
+  viewCount: number;
+  triggerCount: number;
+}
+
+function stripSqlComments(sql: string): string {
+  // Remove /* ... */ block comments and -- ... line comments (outside single-quoted strings)
+  let out = "";
+  let i = 0;
+  let inSingleQuote = false;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (inSingleQuote) {
+      out += ch;
+      if (ch === "'" && next === "'") {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === "'") {
+        inSingleQuote = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      inSingleQuote = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "-" && next === "-") {
+      while (i < sql.length && sql[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < sql.length && !(sql[i] === "*" && sql[i + 1] === "/")) {
+        i += 1;
+      }
+      i += 2;
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+export async function validateMigrationsDirectory(
+  migrationsDir: string = defaultMigrationsDir
+): Promise<MigrationValidationSummary> {
   const entries = await readdir(migrationsDir, { withFileTypes: true });
   const sqlFiles = entries
     .filter((entry) => entry.isFile() && entry.name.endsWith(".sql"))
@@ -51,7 +110,11 @@ async function checkMigrations(): Promise<void> {
       );
     }
 
-    for (const tableMatch of content.matchAll(/CREATE\s+TABLE\s+([a-z0-9_]+)/gi)) {
+    const ddlContent = stripSqlComments(content);
+
+    for (const tableMatch of ddlContent.matchAll(
+      /CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[a-z0-9_]+\.)?([a-z0-9_]+)/gi
+    )) {
       const tableName = tableMatch[1].toLowerCase();
       if (seenTables.has(tableName)) {
         throw new Error(`Duplicate table definition "${tableName}" in "${filename}".`);
@@ -59,8 +122,8 @@ async function checkMigrations(): Promise<void> {
       seenTables.add(tableName);
     }
 
-    for (const indexMatch of content.matchAll(
-      /CREATE\s+(?:UNIQUE\s+)?INDEX\s+([a-z0-9_]+)/gi
+    for (const indexMatch of ddlContent.matchAll(
+      /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:[a-z0-9_]+\.)?([a-z0-9_]+)/gi
     )) {
       const indexName = indexMatch[1].toLowerCase();
       if (seenIndexes.has(indexName)) {
@@ -69,14 +132,14 @@ async function checkMigrations(): Promise<void> {
       seenIndexes.add(indexName);
     }
 
-    for (const viewMatch of content.matchAll(
-      /CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+([a-z0-9_]+)/gi
+    for (const viewMatch of ddlContent.matchAll(
+      /CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+(?:[a-z0-9_]+\.)?([a-z0-9_]+)/gi
     )) {
       const viewName = viewMatch[1].toLowerCase();
       seenViews.add(viewName);
     }
 
-    for (const triggerMatch of content.matchAll(
+    for (const triggerMatch of ddlContent.matchAll(
       /CREATE\s+(?:CONSTRAINT\s+)?TRIGGER\s+([a-z0-9_]+)/gi
     )) {
       const triggerName = triggerMatch[1].toLowerCase();
@@ -87,19 +150,36 @@ async function checkMigrations(): Promise<void> {
     }
   }
 
-  console.log(`Offline migration check passed (${sqlFiles.length} SQL files):`);
-  for (const file of sqlFiles) {
+  return {
+    files: sqlFiles,
+    tableCount: seenTables.size,
+    indexCount: seenIndexes.size,
+    viewCount: seenViews.size,
+    triggerCount: seenTriggers.size,
+  };
+}
+
+async function main(): Promise<void> {
+  const summary = await validateMigrationsDirectory(defaultMigrationsDir);
+  console.log(`Offline migration check passed (${summary.files.length} SQL files):`);
+  for (const file of summary.files) {
     console.log(`  - ${file}`);
   }
   console.log(
-    `Discovered: ${seenTables.size} tables, ${seenIndexes.size} explicit indexes, ${seenViews.size} views, ${seenTriggers.size} triggers.`
+    `Discovered: ${summary.tableCount} tables, ${summary.indexCount} explicit indexes, ${summary.viewCount} views, ${summary.triggerCount} triggers.`
   );
 }
 
-checkMigrations().catch((error: unknown) => {
-  console.error(
-    "Migration check failed:",
-    error instanceof Error ? error.message : "Unknown error"
-  );
-  process.exitCode = 1;
-});
+const isDirectExecution =
+  typeof process.argv[1] === "string" &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectExecution) {
+  main().catch((error: unknown) => {
+    console.error(
+      "Migration check failed:",
+      error instanceof Error ? error.message : "Unknown error"
+    );
+    process.exitCode = 1;
+  });
+}

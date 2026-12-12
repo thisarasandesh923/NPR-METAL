@@ -27,30 +27,43 @@ import {
   type OwnerOverviewReport,
 } from "./reports.repository.js";
 
-function colomboTodayIso(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Colombo",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+import {
+  fetchCashFlowDrillDown,
+  fetchExpensesDrillDown,
+  fetchFinancialTrends,
+  fetchOutstandingDrillDown,
+  fetchReceiptsDrillDown,
+  fetchSalesDrillDown,
+  type CashFlowDrillDownResult,
+  type ExpensesDrillDownResult,
+  type FinancialTrendsResult,
+  type OutstandingDrillDownMode,
+  type OutstandingDrillDownResult,
+  type ReceiptsDrillDownResult,
+  type SalesDrillDownResult,
+} from "./financial-drilldown.repository.js";
+import {
+  resolveReportingPeriod,
+  type ReportingPeriodInput,
+} from "./reporting-period.js";
+
+export interface FinancialReportRequest extends ReportingPeriodInput {
+  page?: number;
+  pageSize?: number;
 }
 
 function validateDateRange(dateFrom?: string, dateTo?: string): {
   dateFrom: string;
   dateTo: string;
 } {
-  const today = colomboTodayIso();
-  const from = dateFrom?.trim() || `${today.slice(0, 7)}-01`;
-  const to = dateTo?.trim() || today;
-
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
-    throw new ValidationError("Dates must be in YYYY-MM-DD format.");
-  }
-  if (from > to) {
-    throw new ValidationError("dateFrom cannot be after dateTo.");
-  }
-  return { dateFrom: from, dateTo: to };
+  const resolved = resolveReportingPeriod(
+    { dateFrom, dateTo },
+    { defaultPreset: "this_month" }
+  );
+  return {
+    dateFrom: resolved.dateFrom ?? resolved.asOfDate,
+    dateTo: resolved.dateTo ?? resolved.asOfDate,
+  };
 }
 
 async function renderBuffer(
@@ -87,11 +100,130 @@ export class ReportsService {
   }
 
   async getFinancialReport(
-    dateFrom?: string,
+    dateFromOrInput?: string | FinancialReportRequest,
     dateTo?: string
   ): Promise<FinancialReportSummary> {
-    const range = validateDateRange(dateFrom, dateTo);
-    return fetchFinancialReport(this.pool, range.dateFrom, range.dateTo);
+    const request: FinancialReportRequest =
+      typeof dateFromOrInput === "object" && dateFromOrInput !== null
+        ? dateFromOrInput
+        : { dateFrom: dateFromOrInput, dateTo };
+
+    const period = resolveReportingPeriod(
+      {
+        preset: request.preset,
+        date: request.date,
+        dateFrom: request.dateFrom,
+        dateTo: request.dateTo,
+      },
+      { defaultPreset: "today" }
+    );
+
+    return fetchFinancialReport(this.pool, period.dateFrom, period.dateTo, {
+      period,
+      page: request.page,
+      pageSize: request.pageSize,
+    });
+  }
+
+  async getFinancialTrends(
+    input: ReportingPeriodInput = {}
+  ): Promise<FinancialTrendsResult> {
+    const period = resolveReportingPeriod(input, { defaultPreset: "today" });
+    return fetchFinancialTrends(this.pool, period);
+  }
+
+  async getSalesDrillDown(
+    input: ReportingPeriodInput & {
+      eventType?: "ALL" | "INVOICE" | "CREDIT_NOTE";
+      search?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<SalesDrillDownResult> {
+    const period = resolveReportingPeriod(input, { defaultPreset: "today" });
+    return fetchSalesDrillDown(this.pool, {
+      period,
+      eventType: input.eventType,
+      search: input.search,
+      page: input.page,
+      pageSize: input.pageSize,
+    });
+  }
+
+  async getReceiptsDrillDown(
+    input: ReportingPeriodInput & {
+      transactionType?: "ALL" | "PAYMENT" | "ENTRY_REVERSAL" | "CASH_REFUND";
+      collectionScope?: "ALL" | "SAME_PERIOD" | "PREVIOUS_INVOICE";
+      search?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<ReceiptsDrillDownResult> {
+    const period = resolveReportingPeriod(input, { defaultPreset: "today" });
+    return fetchReceiptsDrillDown(this.pool, {
+      period,
+      transactionType: input.transactionType,
+      collectionScope: input.collectionScope,
+      search: input.search,
+      page: input.page,
+      pageSize: input.pageSize,
+    });
+  }
+
+  async getOutstandingDrillDown(
+    input: ReportingPeriodInput & {
+      mode?: OutstandingDrillDownMode;
+      statusFilter?: "ALL" | "UNPAID" | "PARTIAL";
+      search?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<OutstandingDrillDownResult> {
+    const period = resolveReportingPeriod(input, { defaultPreset: "today" });
+    return fetchOutstandingDrillDown(this.pool, {
+      period,
+      mode: input.mode,
+      statusFilter: input.statusFilter,
+      search: input.search,
+      page: input.page,
+      pageSize: input.pageSize,
+    });
+  }
+
+  async getExpensesDrillDown(
+    input: ReportingPeriodInput & {
+      category?: string;
+      search?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<ExpensesDrillDownResult> {
+    const period = resolveReportingPeriod(input, { defaultPreset: "today" });
+    return fetchExpensesDrillDown(this.pool, {
+      period,
+      category: input.category,
+      search: input.search,
+      page: input.page,
+      pageSize: input.pageSize,
+    });
+  }
+
+  async getCashFlowDrillDown(
+    input: ReportingPeriodInput & {
+      flowDirection?: "ALL" | "INFLOW" | "OUTFLOW";
+      search?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<CashFlowDrillDownResult> {
+    const period = resolveReportingPeriod(input, { defaultPreset: "today" });
+    return fetchCashFlowDrillDown(this.pool, {
+      period,
+      flowDirection: input.flowDirection,
+      search: input.search,
+      page: input.page,
+      pageSize: input.pageSize,
+    });
   }
 
   async getOperationsReport(
