@@ -1,7 +1,17 @@
 import type { UserRole } from "../auth/auth.types.js";
+import type {
+  DateEntryMode,
+  DesignatedReceiverStatus,
+  LateEntryReasonCode,
+  Stage17PaymentMethod,
+} from "../../utils/business-date.js";
 
 export type AllocationMode = "SINGLE" | "FIFO" | "MANUAL";
 export type IntentStatus = "DRAFT" | "READY" | "COMMITTED" | "CANCELLED";
+export type BankVerificationStatus =
+  | "PENDING_BANK_VERIFICATION"
+  | "VERIFIED"
+  | "REJECTED";
 export type CashReconciliationDecision = "NOT_COLLECTED" | "RETURNED_TO_CUSTOMER";
 
 export interface PlannedAllocationItem {
@@ -29,6 +39,15 @@ export interface AllocationPreviewResult {
   allocations: PlannedAllocationItem[];
   invoices: AllocationPreviewInvoice[];
   canonicalRequestHash: string;
+  intentHashVersion?: 1 | 2;
+  actualPaymentDate?: string | null;
+  paymentDateEntryMode?: DateEntryMode;
+  paymentMethod?: Stage17PaymentMethod;
+  externalReference?: string | null;
+  lateEntryReasonCode?: LateEntryReasonCode | null;
+  lateEntryReasonNote?: string | null;
+  designatedReceiverStatus?: DesignatedReceiverStatus;
+  designatedReceiverUserId?: string | null;
 }
 
 export interface PaymentIntentRow {
@@ -53,6 +72,20 @@ export interface PaymentIntentRow {
   cancellation_reason: string | null;
   cash_reconciliation_decision: CashReconciliationDecision | null;
   superseded_by_intent_id: string | null;
+  intent_hash_version: number;
+  actual_payment_date: string | null;
+  payment_date_entry_mode: DateEntryMode;
+  payment_method: Stage17PaymentMethod;
+  external_reference: string | null;
+  late_entry_reason_code: LateEntryReasonCode | null;
+  late_entry_reason_note: string | null;
+  designated_receiver_status: DesignatedReceiverStatus;
+  designated_receiver_user_id: string | null;
+  bank_verification_status: BankVerificationStatus | null;
+  bank_verification_idempotency_key: string | null;
+  verified_by_owner_id: string | null;
+  verified_at: string | null;
+  rejection_reason: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -82,6 +115,19 @@ export interface PaymentIntentDto {
   cancellationReason: string | null;
   cashReconciliationDecision: CashReconciliationDecision | null;
   supersededByIntentId: string | null;
+  intentHashVersion: 1 | 2;
+  actualPaymentDate: string | null;
+  paymentDateEntryMode: DateEntryMode;
+  paymentMethod: Stage17PaymentMethod;
+  externalReference: string | null;
+  lateEntryReasonCode: LateEntryReasonCode | null;
+  lateEntryReasonNote: string | null;
+  designatedReceiverStatus: DesignatedReceiverStatus;
+  designatedReceiverUserId: string | null;
+  bankVerificationStatus: BankVerificationStatus | null;
+  verifiedByOwnerId: string | null;
+  verifiedAt: string | null;
+  rejectionReason: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -117,7 +163,7 @@ export interface CombinedCollectionReceiptDto {
   paymentIntentId: string;
   paidAt: string;
   allocationMode: AllocationMode;
-  paymentMethod: "CASH";
+  paymentMethod: Stage17PaymentMethod;
   customerId: number;
   customerName: string;
   customerPhone: string;
@@ -145,6 +191,14 @@ export interface PreviewPaymentIntentInput {
   cashTendered?: string | null;
   manualAllocations?: Array<{ invoiceId: number; amount: string }>;
   singleInvoiceId?: number;
+  paymentDateEntryMode?: DateEntryMode;
+  actualPaymentDate?: string | null;
+  paymentMethod?: Stage17PaymentMethod | string;
+  externalReference?: string | null;
+  lateEntryReasonCode?: string | null;
+  lateEntryReasonNote?: string | null;
+  designatedReceiverStatus?: DesignatedReceiverStatus | string;
+  designatedReceiverUserId?: string | null;
 }
 
 export interface CreatePaymentIntentInput extends PreviewPaymentIntentInput {
@@ -160,6 +214,14 @@ export interface UpdatePaymentIntentInput {
   singleInvoiceId?: number;
   confirmReady?: boolean;
   acknowledgeConcurrentReadyIntent?: boolean;
+  paymentDateEntryMode?: DateEntryMode;
+  actualPaymentDate?: string | null;
+  paymentMethod?: Stage17PaymentMethod | string;
+  externalReference?: string | null;
+  lateEntryReasonCode?: string | null;
+  lateEntryReasonNote?: string | null;
+  designatedReceiverStatus?: DesignatedReceiverStatus | string;
+  designatedReceiverUserId?: string | null;
 }
 
 export interface SubmitPaymentIntentInput {

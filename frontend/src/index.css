@@ -404,7 +404,11 @@
     padding: 0 !important;
   }
 
-  .no-print {
+  .no-print,
+  .christmas-snowfall,
+  .christmas-lights,
+  .christmas-hat,
+  .christmas-greeting {
     display: none !important;
   }
 
@@ -547,8 +551,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .landing-hero-bg,
-  .landing-material-float {
+  .landing-material-float,
+  .christmas-snowflake,
+  .christmas-light-bulb {
     animation: none !important;
+  }
+
+  .christmas-snowfall {
+    display: none !important;
   }
 
   .landing-material-card,
@@ -559,4 +569,82 @@
     transform: none !important;
     opacity: 1 !important;
   }
+}
+
+/* ============================================================================
+   Christmas Seasonal UI (Transform-only, pointer-events: none, print-safe)
+   ============================================================================ */
+@keyframes nprSnowFall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(var(--snow-drift, 20px), 52vh, 0)
+      rotate(calc(var(--snow-spin, 180deg) * 0.5));
+  }
+  100% {
+    transform: translate3d(calc(var(--snow-drift, 20px) * -0.35), 110vh, 0)
+      rotate(var(--snow-spin, 180deg));
+  }
+}
+
+@keyframes nprLightTwinkle {
+  0%,
+  100% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.88);
+  }
+}
+
+.christmas-snowflake {
+  position: absolute;
+  top: -28px;
+  line-height: 1;
+  user-select: none;
+  color: #ffffff;
+  font-family: "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols", sans-serif;
+  -webkit-text-stroke: 0.45px rgba(56, 189, 248, 0.72);
+  text-shadow:
+    0 0 4px rgba(56, 189, 248, 0.7),
+    0 1px 3px rgba(9, 37, 71, 0.38);
+  will-change: transform;
+  animation-name: nprSnowFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@media (max-width: 639px) {
+  .christmas-snowflake {
+    font-size: var(--snow-size-mobile, 9px) !important;
+  }
+
+  .christmas-flake-desktop-only {
+    display: none;
+  }
+}
+
+.christmas-light-bulb {
+  flex-direction: column;
+  align-items: center;
+  animation: nprLightTwinkle 2.6s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+.christmas-light-cap {
+  width: 5px;
+  height: 3px;
+  border-radius: 1px 1px 0 0;
+  background: #334155;
+}
+
+.christmas-light-glass {
+  width: 7px;
+  height: 9px;
+  border-radius: 50% 50% 55% 55%;
+  background: var(--bulb-color, #f58220);
+  box-shadow: 0 2px 8px var(--bulb-glow, rgba(245, 130, 32, 0.7));
 }

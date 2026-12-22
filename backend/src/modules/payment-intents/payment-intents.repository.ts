@@ -1,5 +1,11 @@
 import type { Pool, PoolClient } from "pg";
 import type {
+  DateEntryMode,
+  DesignatedReceiverStatus,
+  LateEntryReasonCode,
+  Stage17PaymentMethod,
+} from "../../utils/business-date.js";
+import type {
   AllocationMode,
   CashReconciliationDecision,
   CombinedCollectionAllocationItem,
@@ -56,6 +62,20 @@ const INTENT_SELECT_COLUMNS = `
   cancellation_reason,
   cash_reconciliation_decision,
   superseded_by_intent_id,
+  intent_hash_version,
+  actual_payment_date::text AS actual_payment_date,
+  payment_date_entry_mode,
+  payment_method,
+  external_reference,
+  late_entry_reason_code,
+  late_entry_reason_note,
+  designated_receiver_status,
+  designated_receiver_user_id,
+  bank_verification_status,
+  bank_verification_idempotency_key,
+  verified_by_owner_id,
+  verified_at::text AS verified_at,
+  rejection_reason,
   created_at::text AS created_at,
   updated_at::text AS updated_at
 `;
@@ -101,6 +121,19 @@ export function mapIntentRowToDto(
     cancellationReason: row.cancellation_reason,
     cashReconciliationDecision: row.cash_reconciliation_decision,
     supersededByIntentId: row.superseded_by_intent_id,
+    intentHashVersion: Number(row.intent_hash_version) === 2 ? 2 : 1,
+    actualPaymentDate: row.actual_payment_date ?? null,
+    paymentDateEntryMode: row.payment_date_entry_mode ?? "SAME_DAY",
+    paymentMethod: row.payment_method ?? "CASH",
+    externalReference: row.external_reference ?? null,
+    lateEntryReasonCode: row.late_entry_reason_code ?? null,
+    lateEntryReasonNote: row.late_entry_reason_note ?? null,
+    designatedReceiverStatus: row.designated_receiver_status ?? "ACTOR_SELF",
+    designatedReceiverUserId: row.designated_receiver_user_id ?? null,
+    bankVerificationStatus: row.bank_verification_status ?? null,
+    verifiedByOwnerId: row.verified_by_owner_id ?? null,
+    verifiedAt: row.verified_at ?? null,
+    rejectionReason: row.rejection_reason ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -382,6 +415,15 @@ export async function insertPaymentIntentDraft(
     plannedAllocations: PlannedAllocationItem[];
     initialRequestHash: string;
     requestHash: string;
+    intentHashVersion?: 1 | 2;
+    actualPaymentDate?: string | null;
+    paymentDateEntryMode?: DateEntryMode;
+    paymentMethod?: Stage17PaymentMethod;
+    externalReference?: string | null;
+    lateEntryReasonCode?: LateEntryReasonCode | null;
+    lateEntryReasonNote?: string | null;
+    designatedReceiverStatus?: DesignatedReceiverStatus;
+    designatedReceiverUserId?: string | null;
   }
 ): Promise<PaymentIntentRow> {
   const res = await client.query<PaymentIntentRow>(
@@ -395,9 +437,18 @@ export async function insertPaymentIntentDraft(
        planned_allocations,
        initial_request_hash,
        request_hash,
+       intent_hash_version,
+       actual_payment_date,
+       payment_date_entry_mode,
+       payment_method,
+       external_reference,
+       late_entry_reason_code,
+       late_entry_reason_note,
+       designated_receiver_status,
+       designated_receiver_user_id,
        revision,
        status
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, 1, 'DRAFT')
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 1, 'DRAFT')
      RETURNING ${INTENT_SELECT_COLUMNS}`,
     [
       params.clientIntentKey,
@@ -409,6 +460,15 @@ export async function insertPaymentIntentDraft(
       JSON.stringify(params.plannedAllocations),
       params.initialRequestHash,
       params.requestHash,
+      params.intentHashVersion ?? 1,
+      params.actualPaymentDate ?? null,
+      params.paymentDateEntryMode ?? "SAME_DAY",
+      params.paymentMethod ?? "CASH",
+      params.externalReference ?? null,
+      params.lateEntryReasonCode ?? null,
+      params.lateEntryReasonNote ?? null,
+      params.designatedReceiverStatus ?? "ACTOR_SELF",
+      params.designatedReceiverUserId ?? null,
     ]
   );
   return res.rows[0];
@@ -425,6 +485,14 @@ export async function updatePaymentIntentDraftOrConfirm(
     cashTendered: string | null;
     plannedAllocations: PlannedAllocationItem[];
     requestHash: string;
+    actualPaymentDate?: string | null;
+    paymentDateEntryMode?: DateEntryMode;
+    paymentMethod?: Stage17PaymentMethod;
+    externalReference?: string | null;
+    lateEntryReasonCode?: LateEntryReasonCode | null;
+    lateEntryReasonNote?: string | null;
+    designatedReceiverStatus?: DesignatedReceiverStatus;
+    designatedReceiverUserId?: string | null;
   }
 ): Promise<PaymentIntentRow> {
   const res = await client.query<PaymentIntentRow>(
@@ -435,7 +503,15 @@ export async function updatePaymentIntentDraftOrConfirm(
          planned_allocations = $5::jsonb,
          request_hash = $6,
          revision = $7,
-         status = $8
+         status = $8,
+         actual_payment_date = $9,
+         payment_date_entry_mode = $10,
+         payment_method = $11,
+         external_reference = $12,
+         late_entry_reason_code = $13,
+         late_entry_reason_note = $14,
+         designated_receiver_status = $15,
+         designated_receiver_user_id = $16
      WHERE id = $1
      RETURNING ${INTENT_SELECT_COLUMNS}`,
     [
@@ -447,6 +523,14 @@ export async function updatePaymentIntentDraftOrConfirm(
       params.requestHash,
       params.nextRevision,
       params.nextStatus,
+      params.actualPaymentDate ?? null,
+      params.paymentDateEntryMode ?? "SAME_DAY",
+      params.paymentMethod ?? "CASH",
+      params.externalReference ?? null,
+      params.lateEntryReasonCode ?? null,
+      params.lateEntryReasonNote ?? null,
+      params.designatedReceiverStatus ?? "ACTOR_SELF",
+      params.designatedReceiverUserId ?? null,
     ]
   );
   return res.rows[0];
@@ -460,6 +544,10 @@ export async function cancelPaymentIntentRow(
     reason: string;
     cashReconciliationDecision: CashReconciliationDecision | null;
     supersededByIntentId?: string | null;
+    bankVerificationStatus?: "REJECTED";
+    bankVerificationIdempotencyKey?: string;
+    verifiedByOwnerId?: string;
+    rejectionReason?: string;
   }
 ): Promise<PaymentIntentRow> {
   const res = await client.query<PaymentIntentRow>(
@@ -468,7 +556,12 @@ export async function cancelPaymentIntentRow(
          cancelled_by_user_id = $2,
          cancellation_reason = $3,
          cash_reconciliation_decision = $4,
-         superseded_by_intent_id = $5
+         superseded_by_intent_id = $5,
+         bank_verification_status = COALESCE($6, bank_verification_status),
+         bank_verification_idempotency_key = COALESCE($7, bank_verification_idempotency_key),
+         verified_by_owner_id = COALESCE($8, verified_by_owner_id),
+         verified_at = CASE WHEN $6 IS NOT NULL THEN NOW() ELSE verified_at END,
+         rejection_reason = COALESCE($9, rejection_reason)
      WHERE id = $1
      RETURNING ${INTENT_SELECT_COLUMNS}`,
     [
@@ -477,6 +570,10 @@ export async function cancelPaymentIntentRow(
       params.reason,
       params.cashReconciliationDecision,
       params.supersededByIntentId ?? null,
+      params.bankVerificationStatus ?? null,
+      params.bankVerificationIdempotencyKey ?? null,
+      params.verifiedByOwnerId ?? null,
+      params.rejectionReason ?? null,
     ]
   );
   return res.rows[0];
@@ -487,15 +584,28 @@ export async function markPaymentIntentCommitted(
   params: {
     intentId: string;
     committedBatchId: number;
+    bankVerificationStatus?: "VERIFIED";
+    bankVerificationIdempotencyKey?: string;
+    verifiedByOwnerId?: string;
   }
 ): Promise<PaymentIntentRow> {
   const res = await client.query<PaymentIntentRow>(
     `UPDATE public.payment_intents
      SET status = 'COMMITTED',
-         committed_batch_id = $2
+         committed_batch_id = $2,
+         bank_verification_status = COALESCE($3, bank_verification_status),
+         bank_verification_idempotency_key = COALESCE($4, bank_verification_idempotency_key),
+         verified_by_owner_id = COALESCE($5, verified_by_owner_id),
+         verified_at = CASE WHEN $3 IS NOT NULL THEN NOW() ELSE verified_at END
      WHERE id = $1
      RETURNING ${INTENT_SELECT_COLUMNS}`,
-    [params.intentId, params.committedBatchId]
+    [
+      params.intentId,
+      params.committedBatchId,
+      params.bankVerificationStatus ?? null,
+      params.bankVerificationIdempotencyKey ?? null,
+      params.verifiedByOwnerId ?? null,
+    ]
   );
   return res.rows[0];
 }
@@ -517,6 +627,20 @@ export async function insertCollectionBatch(
     receivedByNameSnapshot: string;
     idempotencyKey: string;
     notes: string | null;
+    paymentMethod?: Stage17PaymentMethod;
+    externalReference?: string | null;
+    recordedPaymentDate?: string | null;
+    paymentDateEntryMode?: "LEGACY_INFERRED" | "SAME_DAY" | "LATE_ENTRY";
+    actualReceiverStatus?:
+      | "LEGACY_UNVERIFIED"
+      | "RECORDED_USER"
+      | "DESIGNATED_USER"
+      | "BANK_ACCOUNT"
+      | "PENDING_OWNER_CUSTODY_VERIFICATION"
+      | "UNKNOWN_HISTORICAL";
+    actualReceiverUserId?: string | null;
+    lateEntryReasonCode?: string | null;
+    lateEntryReasonNote?: string | null;
   }
 ): Promise<CollectionBatchRow> {
   const res = await client.query<{
@@ -539,8 +663,17 @@ export async function insertCollectionBatch(
        receiver_confirmation_reason,
        received_by_name_snapshot,
        idempotency_key,
-       notes
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+       notes,
+       payment_method,
+       settlement_status,
+       external_reference,
+       recorded_payment_date,
+       payment_date_entry_mode,
+       actual_receiver_status,
+       actual_receiver_user_id,
+       late_entry_reason_code,
+       late_entry_reason_note
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'VERIFIED', $16, $17, $18, $19, $20, $21, $22)
      RETURNING id, collection_number, payment_intent_id, created_at::text AS created_at`,
     [
       params.paymentIntentId,
@@ -557,6 +690,14 @@ export async function insertCollectionBatch(
       params.receivedByNameSnapshot,
       params.idempotencyKey,
       params.notes,
+      params.paymentMethod ?? "CASH",
+      params.externalReference ?? null,
+      params.recordedPaymentDate ?? null,
+      params.paymentDateEntryMode ?? "LEGACY_INFERRED",
+      params.actualReceiverStatus ?? "LEGACY_UNVERIFIED",
+      params.actualReceiverUserId ?? null,
+      params.lateEntryReasonCode ?? null,
+      params.lateEntryReasonNote ?? null,
     ]
   );
 
@@ -702,6 +843,7 @@ export async function findCombinedCollectionReceiptById(
     payment_intent_id: string;
     paid_at: string;
     allocation_mode: AllocationMode;
+    payment_method: Stage17PaymentMethod;
     customer_id: string;
     customer_name_snapshot: string;
     customer_phone_snapshot: string;
@@ -718,6 +860,7 @@ export async function findCombinedCollectionReceiptById(
        payment_intent_id,
        created_at::text AS paid_at,
        allocation_mode,
+       payment_method,
        customer_id::text,
        customer_name_snapshot,
        customer_phone_snapshot,
@@ -826,7 +969,7 @@ export async function findCombinedCollectionReceiptById(
     paymentIntentId: header.payment_intent_id,
     paidAt: header.paid_at,
     allocationMode: header.allocation_mode,
-    paymentMethod: "CASH",
+    paymentMethod: header.payment_method ?? "CASH",
     customerId: Number(header.customer_id),
     customerName: header.customer_name_snapshot,
     customerPhone: header.customer_phone_snapshot,
@@ -862,4 +1005,121 @@ export async function insertIntentAuditLog(
       params.ipAddress,
     ]
   );
+}
+
+export async function findEffectiveSaleDatesByInvoiceIds(
+  client: PoolClient,
+  invoiceIds: number[]
+): Promise<Map<number, { invoiceNumber: string; effectiveSaleDate: string }>> {
+  const uniqueIds = [...new Set(invoiceIds)];
+  if (uniqueIds.length === 0) {
+    return new Map();
+  }
+
+  const res = await client.query<{
+    id: string | number;
+    invoice_number: string;
+    effective_sale_date: string;
+  }>(
+    `SELECT
+       i.id,
+       i.invoice_number,
+       COALESCE(
+         (
+           SELECT fea.effective_business_date
+           FROM public.financial_event_attributions fea
+           WHERE fea.entity_type = 'INVOICE' AND fea.entity_id = i.id
+           ORDER BY fea.revision DESC
+           LIMIT 1
+         ),
+         i.recorded_sale_date,
+         DATE(i.issued_at AT TIME ZONE 'Asia/Colombo')
+       )::text AS effective_sale_date
+     FROM public.invoices i
+     WHERE i.id = ANY($1::bigint[])`,
+    [uniqueIds]
+  );
+
+  const map = new Map<number, { invoiceNumber: string; effectiveSaleDate: string }>();
+  for (const row of res.rows) {
+    map.set(Number(row.id), {
+      invoiceNumber: row.invoice_number,
+      effectiveSaleDate: row.effective_sale_date,
+    });
+  }
+  return map;
+}
+
+export interface PendingBankVerificationItemDto extends PaymentIntentDto {
+  customerName: string;
+  customerPhone: string;
+  createdByName: string;
+}
+
+export async function findPendingBankVerifications(
+  pool: Pool
+): Promise<PendingBankVerificationItemDto[]> {
+  const res = await pool.query<
+    PaymentIntentRow & {
+      customer_name: string;
+      customer_phone: string;
+      created_by_name: string;
+    }
+  >(
+    `SELECT
+       pi.id,
+       pi.client_intent_key,
+       pi.customer_id,
+       pi.created_by_user_id,
+       pi.allocation_mode,
+       pi.payment_amount::numeric(12, 2)::text AS payment_amount,
+       pi.cash_tendered::numeric(12, 2)::text AS cash_tendered,
+       pi.planned_allocations,
+       pi.initial_request_hash,
+       pi.request_hash,
+       pi.revision,
+       pi.status,
+       pi.ready_at::text AS ready_at,
+       pi.expires_at::text AS expires_at,
+       pi.committed_batch_id,
+       pi.committed_at::text AS committed_at,
+       pi.cancelled_by_user_id,
+       pi.cancelled_at::text AS cancelled_at,
+       pi.cancellation_reason,
+       pi.cash_reconciliation_decision,
+       pi.superseded_by_intent_id,
+       pi.intent_hash_version,
+       pi.actual_payment_date::text AS actual_payment_date,
+       pi.payment_date_entry_mode,
+       pi.payment_method,
+       pi.external_reference,
+       pi.late_entry_reason_code,
+       pi.late_entry_reason_note,
+       pi.designated_receiver_status,
+       pi.designated_receiver_user_id,
+       pi.bank_verification_status,
+       pi.bank_verification_idempotency_key,
+       pi.verified_by_owner_id,
+       pi.verified_at::text AS verified_at,
+       pi.rejection_reason,
+       pi.created_at::text AS created_at,
+       pi.updated_at::text AS updated_at,
+       c.name AS customer_name,
+       c.phone AS customer_phone,
+       u.full_name AS created_by_name
+     FROM public.payment_intents pi
+     JOIN public.customers c ON c.id = pi.customer_id
+     JOIN public.users u ON u.id = pi.created_by_user_id
+     WHERE pi.status = 'READY'
+       AND pi.bank_verification_status = 'PENDING_BANK_VERIFICATION'
+     ORDER BY pi.ready_at ASC NULLS LAST, pi.created_at ASC`,
+    []
+  );
+
+  return res.rows.map((row) => ({
+    ...mapIntentRowToDto(row),
+    customerName: row.customer_name,
+    customerPhone: row.customer_phone,
+    createdByName: row.created_by_name,
+  }));
 }

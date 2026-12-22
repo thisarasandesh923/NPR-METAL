@@ -7,15 +7,20 @@ export type ReportingPreset =
   | "yesterday"
   | "this_week"
   | "this_month"
+  | "last_month"
+  | "this_year"
   | "specific_date"
   | "custom"
   | "all_time";
+
+export type DateFilterMode = "effective" | "recorded";
 
 export interface ReportingPeriodInput {
   preset?: string;
   date?: string;
   dateFrom?: string;
   dateTo?: string;
+  dateFilterMode?: DateFilterMode;
 }
 
 export interface ResolvedReportingPeriod {
@@ -38,6 +43,8 @@ const VALID_PRESETS = new Set<ReportingPreset>([
   "yesterday",
   "this_week",
   "this_month",
+  "last_month",
+  "this_year",
   "specific_date",
   "custom",
   "all_time",
@@ -131,7 +138,7 @@ export function resolveReportingPeriod(
 
   if (rawPreset && !VALID_PRESETS.has(rawPreset as ReportingPreset)) {
     throw new ValidationError(
-      `Invalid reporting preset "${rawPreset}". Supported presets: today, yesterday, this_week, this_month, specific_date, custom, all_time.`
+      `Invalid reporting preset "${rawPreset}". Supported presets: today, yesterday, this_week, this_month, last_month, this_year, specific_date, custom, all_time.`
     );
   }
 
@@ -202,6 +209,42 @@ export function resolveReportingPeriod(
           );
         }
         dateFrom = monthStart;
+        dateTo = today;
+        break;
+      }
+      case "last_month": {
+        const year = Number(today.slice(0, 4));
+        const month = Number(today.slice(5, 7));
+        const prevYear = month === 1 ? year - 1 : year;
+        const prevMonth = month === 1 ? 12 : month - 1;
+        const lastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate();
+        const lmFrom = `${String(prevYear).padStart(4, "0")}-${String(prevMonth).padStart(2, "0")}-01`;
+        const lmTo = `${String(prevYear).padStart(4, "0")}-${String(prevMonth).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+        if (
+          parsedDate ||
+          (parsedFrom && parsedFrom !== lmFrom) ||
+          (parsedTo && parsedTo !== lmTo)
+        ) {
+          throw new ValidationError(
+            "Conflicting date parameters provided for preset=last_month."
+          );
+        }
+        dateFrom = lmFrom;
+        dateTo = lmTo;
+        break;
+      }
+      case "this_year": {
+        const yearStart = `${today.slice(0, 4)}-01-01`;
+        if (
+          parsedDate ||
+          (parsedFrom && parsedFrom !== yearStart) ||
+          (parsedTo && parsedTo !== today)
+        ) {
+          throw new ValidationError(
+            "Conflicting date parameters provided for preset=this_year."
+          );
+        }
+        dateFrom = yearStart;
         dateTo = today;
         break;
       }

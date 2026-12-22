@@ -1,6 +1,11 @@
 import { Icon } from "../ui/Icon.tsx";
 import { InstallAppButton } from "../ui/InstallAppButton.tsx";
 import { useLanguage } from "../../i18n/LanguageContext.tsx";
+import {
+  ChristmasGreetingBadge,
+  ChristmasLightsBar,
+  ChristmasModeToggle,
+} from "../../features/seasonal/ChristmasEffects.tsx";
 import type { Translations } from "../../i18n/translations.ts";
 import type { AppScreen, AuthUser } from "../../types/auth.ts";
 
@@ -24,6 +29,9 @@ const SCREEN_TITLE_KEYS: Record<AppScreen, keyof Translations> = {
   "workers-machines": "navWorkersMachines",
   payroll: "navPayroll",
   "cashier-admin": "cashierAdminTitle",
+  "bank-verifications": "navBankVerifications",
+  "historical-recovery": "navHistoricalRecovery",
+  "cash-accountability": "navCashAccountability",
 };
 
 function formatColomboDate(language: string): string {
@@ -49,6 +57,7 @@ export function Header({ user, onOpenMenu, currentScreen }: HeaderProps) {
 
   return (
     <header className="no-print sticky top-0 z-20 flex h-[76px] items-center border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur md:px-8 lg:px-10">
+      <ChristmasLightsBar />
       <button
         type="button"
         onClick={onOpenMenu}
@@ -64,7 +73,9 @@ export function Header({ user, onOpenMenu, currentScreen }: HeaderProps) {
         <span className="font-semibold text-[#092547]">{screenTitle}</span>
       </div>
 
-      <div className="ml-auto flex items-center gap-3">
+      <div className="ml-auto flex items-center gap-2 sm:gap-3">
+        <ChristmasGreetingBadge variant="header" />
+        <ChristmasModeToggle compact />
         <InstallAppButton variant="header" />
         {/* Language Switcher Pill */}
         <button

@@ -13,10 +13,12 @@ import {
   countOtherCashierReadyIntents,
   findCombinedCollectionReceiptById,
   findCustomerSnapshotById,
+  findEffectiveSaleDatesByInvoiceIds,
   findEligibleFifoInvoices,
   findInvoicesByIdsReadOnly,
   findPaymentIntentByClientKey,
   findPaymentIntentById,
+  findPendingBankVerifications,
   findRecentCommittedIntents,
   findUnresolvedIntents,
   findUserSnapshotById,
@@ -30,7 +32,19 @@ import {
   markPaymentIntentCommitted,
   updatePaymentIntentDraftOrConfirm,
   type EligibleInvoiceBalanceRow,
+  type PendingBankVerificationItemDto,
 } from "./payment-intents.repository.js";
+import {
+  assertSameDayNotCrossedMidnight,
+  isStage17BusinessDatesEnabled,
+  isStage17NonCashEnabled,
+  validatePaymentMethodAndCustody,
+  validateTransactionalBusinessDate,
+  type DateEntryMode,
+  type DesignatedReceiverStatus,
+  type LateEntryReasonCode,
+  type Stage17PaymentMethod,
+} from "../../utils/business-date.js";
 import type {
   AllocationMode,
   AllocationPreviewInvoice,
@@ -150,6 +164,190 @@ export function computeCanonicalRequestHash(params: {
   return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
+export interface Stage17ResolvedPaymentMeta {
+  intentHashVersion: 1 | 2;
+  actualPaymentDate: string | null;
+  paymentDateEntryMode: DateEntryMode;
+  paymentMethod: Stage17PaymentMethod;
+  externalReference: string | null;
+  lateEntryReasonCode: LateEntryReasonCode | null;
+  lateEntryReasonNote: string | null;
+  designatedReceiverStatus: DesignatedReceiverStatus;
+  designatedReceiverUserId: string | null;
+  requiresOwnerBankVerification: boolean;
+}
+
+function hasStage17PaymentInput(input: PreviewPaymentIntentInput): boolean {
+  return (
+    input.paymentDateEntryMode !== undefined ||
+    (input.actualPaymentDate !== undefined && input.actualPaymentDate !== null) ||
+    (input.paymentMethod !== undefined && input.paymentMethod !== "CASH") ||
+    (input.externalReference !== undefined && input.externalReference !== null) ||
+    (input.lateEntryReasonCode !== undefined && input.lateEntryReasonCode !== null) ||
+    (input.lateEntryReasonNote !== undefined && input.lateEntryReasonNote !== null) ||
+    (input.designatedReceiverStatus !== undefined && input.designatedReceiverStatus !== "ACTOR_SELF") ||
+    (input.designatedReceiverUserId !== undefined && input.designatedReceiverUserId !== null)
+  );
+}
+
+function resolveStage17PaymentMeta(params: {
+  input: PreviewPaymentIntentInput;
+  actor?: IntentActorContext;
+  forcedHashVersion?: 1 | 2;
+}): Stage17ResolvedPaymentMeta {
+  const stage17Requested = hasStage17PaymentInput(params.input);
+  const datesEnabled = isStage17BusinessDatesEnabled();
+  const nonCashEnabled = isStage17NonCashEnabled();
+
+  if (stage17Requested && !datesEnabled && !nonCashEnabled) {
+    if (params.input.paymentMethod && params.input.paymentMethod !== "CASH") {
+      throw new ConflictError(
+        "Non-cash payment methods (BANK_DEPOSIT / BANK_TRANSFER) are currently disabled.",
+        "NON_CASH_DISABLED"
+      );
+    }
+    throw new ConflictError(
+      "Stage 17 business-date fields are currently disabled.",
+      "STAGE17_BUSINESS_DATES_DISABLED"
+    );
+  }
+
+  const useV2 =
+    params.forcedHashVersion === 2 ||
+    (params.forcedHashVersion !== 1 && (datesEnabled || nonCashEnabled || stage17Requested));
+
+  if (!useV2) {
+    return {
+      intentHashVersion: 1,
+      actualPaymentDate: null,
+      paymentDateEntryMode: "SAME_DAY",
+      paymentMethod: "CASH",
+      externalReference: null,
+      lateEntryReasonCode: null,
+      lateEntryReasonNote: null,
+      designatedReceiverStatus: "ACTOR_SELF",
+      designatedReceiverUserId: null,
+      requiresOwnerBankVerification: false,
+    };
+  }
+
+  const actorRole = params.actor?.role ?? "CASHIER";
+  const actorUserId = params.actor?.userId ?? "00000000-0000-0000-0000-000000000000";
+
+  const payDate = validateTransactionalBusinessDate({
+    mode: params.input.paymentDateEntryMode,
+    providedDate: params.input.actualPaymentDate,
+    lateEntryReasonCode: params.input.lateEntryReasonCode,
+    lateEntryReasonNote: params.input.lateEntryReasonNote,
+    actorRole,
+    fieldLabel: "Actual payment received date",
+  });
+
+  const payCustody = validatePaymentMethodAndCustody({
+    paymentMethod: params.input.paymentMethod,
+    externalReference: params.input.externalReference,
+    designatedReceiverStatus: params.input.designatedReceiverStatus,
+    designatedReceiverUserId: params.input.designatedReceiverUserId,
+    actorUserId,
+    actorRole,
+    hasAmount: true,
+  });
+
+  return {
+    intentHashVersion: 2,
+    actualPaymentDate: payDate.businessDate,
+    paymentDateEntryMode: payDate.entryMode,
+    paymentMethod: payCustody.paymentMethod,
+    externalReference: payCustody.externalReference,
+    lateEntryReasonCode: payDate.lateEntryReasonCode,
+    lateEntryReasonNote: payDate.lateEntryReasonNote,
+    designatedReceiverStatus: payCustody.designatedReceiverStatus,
+    designatedReceiverUserId: payCustody.designatedReceiverUserId,
+    requiresOwnerBankVerification: payCustody.requiresOwnerBankVerification,
+  };
+}
+
+export function computeSemanticCreationHashV2(params: {
+  customerId: number;
+  allocationMode: AllocationMode;
+  paymentAmount: string;
+  cashTendered?: string | null;
+  singleInvoiceId?: number;
+  manualAllocations?: Array<{ invoiceId: number; amount: string }>;
+  meta: Stage17ResolvedPaymentMeta;
+}): string {
+  const paymentCents = parsePositiveCents(params.paymentAmount, "paymentAmount");
+  const normalizedCashTendered =
+    params.cashTendered !== undefined &&
+    params.cashTendered !== null &&
+    params.cashTendered.trim() !== ""
+      ? centsToDecimal(parsePositiveCents(params.cashTendered, "cashTendered"))
+      : null;
+
+  const normalizedManual =
+    params.allocationMode === "MANUAL" && params.manualAllocations
+      ? [...params.manualAllocations]
+          .map((item) => ({
+            invoiceId: item.invoiceId,
+            amount: centsToDecimal(parsePositiveCents(item.amount, "allocation.amount")),
+          }))
+          .sort((a, b) => a.invoiceId - b.invoiceId)
+      : null;
+
+  const semantic = JSON.stringify({
+    schemaVersion: 2,
+    customerId: params.customerId,
+    allocationMode: params.allocationMode,
+    paymentAmount: centsToDecimal(paymentCents),
+    cashTendered: normalizedCashTendered,
+    singleInvoiceId:
+      params.allocationMode === "SINGLE"
+        ? params.singleInvoiceId ?? params.manualAllocations?.[0]?.invoiceId ?? null
+        : null,
+    manualAllocations: normalizedManual,
+    paymentDateEntryMode: params.meta.paymentDateEntryMode,
+    actualPaymentDate: params.meta.actualPaymentDate,
+    paymentMethod: params.meta.paymentMethod,
+    externalReference: params.meta.externalReference,
+    lateEntryReasonCode: params.meta.lateEntryReasonCode,
+    lateEntryReasonNote: params.meta.lateEntryReasonNote,
+    designatedReceiverStatus: params.meta.designatedReceiverStatus,
+    designatedReceiverUserId: params.meta.designatedReceiverUserId,
+  });
+  return createHash("sha256").update(semantic, "utf8").digest("hex");
+}
+
+export function computeCanonicalRequestHashV2(params: {
+  customerId: number;
+  allocationMode: AllocationMode;
+  paymentAmount: string;
+  cashTendered: string | null;
+  allocations: PlannedAllocationItem[];
+  meta: Stage17ResolvedPaymentMeta;
+}): string {
+  const canonical = JSON.stringify({
+    schemaVersion: 2,
+    customerId: params.customerId,
+    allocationMode: params.allocationMode,
+    paymentAmount: params.paymentAmount,
+    cashTendered: params.cashTendered,
+    plannedAllocations: params.allocations.map((a) => ({
+      invoiceId: a.invoiceId,
+      amount: a.amount,
+      expectedBalanceDue: a.expectedBalanceDue,
+    })),
+    paymentDateEntryMode: params.meta.paymentDateEntryMode,
+    actualPaymentDate: params.meta.actualPaymentDate,
+    paymentMethod: params.meta.paymentMethod,
+    externalReference: params.meta.externalReference,
+    lateEntryReasonCode: params.meta.lateEntryReasonCode,
+    lateEntryReasonNote: params.meta.lateEntryReasonNote,
+    designatedReceiverStatus: params.meta.designatedReceiverStatus,
+    designatedReceiverUserId: params.meta.designatedReceiverUserId,
+  });
+  return createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
 function buildChildPaymentIdempotencyKey(intentId: string, invoiceId: number): string {
   return createHash("sha256")
     .update(`batch:${intentId}:${invoiceId}`, "utf8")
@@ -172,13 +370,30 @@ export class PaymentIntentsService {
   private async computeAllocationPreviewInTx(
     client: PoolClient,
     input: PreviewPaymentIntentInput,
-    readOnly: boolean = false
+    readOnly: boolean = false,
+    actor?: IntentActorContext,
+    forcedHashVersion?: 1 | 2
   ): Promise<AllocationPreviewResult> {
+    const meta = resolveStage17PaymentMeta({
+      input,
+      actor,
+      forcedHashVersion,
+    });
     const paymentCents = parsePositiveCents(input.paymentAmount, "paymentAmount");
     const { cashTendered, changeReturned } = computeCashTenderedAndChange(
       paymentCents,
       input.cashTendered
     );
+    if (
+      meta.paymentMethod !== "CASH" &&
+      changeReturned !== null &&
+      changeReturned !== "0.00"
+    ) {
+      throw new ValidationError(
+        "Non-cash payments cannot return cash change.",
+        "INVALID_NON_CASH_CHANGE"
+      );
+    }
 
     const customer = await findCustomerSnapshotById(client, input.customerId);
     if (!customer) {
@@ -365,14 +580,41 @@ export class PaymentIntentsService {
       }
     }
 
+    // Validate actual_payment_date >= effective_sale_date for EVERY allocated invoice
+    if (meta.intentHashVersion === 2 && meta.actualPaymentDate && plannedAllocations.length > 0) {
+      const saleDates = await findEffectiveSaleDatesByInvoiceIds(
+        client,
+        plannedAllocations.map((a) => a.invoiceId)
+      );
+      for (const alloc of plannedAllocations) {
+        const info = saleDates.get(alloc.invoiceId);
+        if (info && meta.actualPaymentDate < info.effectiveSaleDate) {
+          throw new ValidationError(
+            `Payment date (${meta.actualPaymentDate}) cannot precede invoice ${info.invoiceNumber} sale date (${info.effectiveSaleDate}).`,
+            "PAYMENT_PREDATES_INVOICE_SALE_DATE"
+          );
+        }
+      }
+    }
+
     const formattedPaymentAmount = centsToDecimal(paymentCents);
-    const canonicalRequestHash = computeCanonicalRequestHash({
-      customerId: input.customerId,
-      allocationMode: input.allocationMode,
-      paymentAmount: formattedPaymentAmount,
-      cashTendered,
-      plannedAllocations,
-    });
+    const canonicalRequestHash =
+      meta.intentHashVersion === 2
+        ? computeCanonicalRequestHashV2({
+            customerId: input.customerId,
+            allocationMode: input.allocationMode,
+            paymentAmount: formattedPaymentAmount,
+            cashTendered,
+            allocations: plannedAllocations,
+            meta,
+          })
+        : computeCanonicalRequestHash({
+            customerId: input.customerId,
+            allocationMode: input.allocationMode,
+            paymentAmount: formattedPaymentAmount,
+            cashTendered,
+            plannedAllocations,
+          });
 
     return {
       customerId: input.customerId,
@@ -383,16 +625,26 @@ export class PaymentIntentsService {
       allocations: plannedAllocations,
       invoices: previewInvoices,
       canonicalRequestHash,
+      intentHashVersion: meta.intentHashVersion,
+      actualPaymentDate: meta.actualPaymentDate,
+      paymentDateEntryMode: meta.paymentDateEntryMode,
+      paymentMethod: meta.paymentMethod,
+      externalReference: meta.externalReference,
+      lateEntryReasonCode: meta.lateEntryReasonCode,
+      lateEntryReasonNote: meta.lateEntryReasonNote,
+      designatedReceiverStatus: meta.designatedReceiverStatus,
+      designatedReceiverUserId: meta.designatedReceiverUserId,
     };
   }
 
   async previewAllocation(
-    input: PreviewPaymentIntentInput
+    input: PreviewPaymentIntentInput,
+    actor?: IntentActorContext
   ): Promise<AllocationPreviewResult> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN READ ONLY");
-      const preview = await this.computeAllocationPreviewInTx(client, input, true);
+      const preview = await this.computeAllocationPreviewInTx(client, input, true, actor);
       await client.query("COMMIT");
       return preview;
     } catch (err) {
@@ -407,7 +659,11 @@ export class PaymentIntentsService {
     input: CreatePaymentIntentInput,
     actor: IntentActorContext
   ): Promise<{ intent: PaymentIntentDto; recovered: boolean }> {
-    const semanticHash = computeSemanticCreationHash(input);
+    const preMeta = resolveStage17PaymentMeta({ input, actor });
+    const semanticHash =
+      preMeta.intentHashVersion === 2
+        ? computeSemanticCreationHashV2({ ...input, meta: preMeta })
+        : computeSemanticCreationHash(input);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -454,7 +710,13 @@ export class PaymentIntentsService {
         };
       }
 
-      const preview = await this.computeAllocationPreviewInTx(client, input);
+      const preview = await this.computeAllocationPreviewInTx(
+        client,
+        input,
+        false,
+        actor,
+        preMeta.intentHashVersion
+      );
       let inserted;
       try {
         inserted = await insertPaymentIntentDraft(client, {
@@ -467,6 +729,15 @@ export class PaymentIntentsService {
           plannedAllocations: preview.allocations,
           initialRequestHash: semanticHash,
           requestHash: preview.canonicalRequestHash,
+          intentHashVersion: preview.intentHashVersion,
+          actualPaymentDate: preview.actualPaymentDate,
+          paymentDateEntryMode: preview.paymentDateEntryMode,
+          paymentMethod: preview.paymentMethod,
+          externalReference: preview.externalReference,
+          lateEntryReasonCode: preview.lateEntryReasonCode,
+          lateEntryReasonNote: preview.lateEntryReasonNote,
+          designatedReceiverStatus: preview.designatedReceiverStatus,
+          designatedReceiverUserId: preview.designatedReceiverUserId,
         });
       } catch (insertErr) {
         if (!isPgErrorCode(insertErr, "23505")) {
@@ -595,6 +866,7 @@ export class PaymentIntentsService {
       const nextCashTendered =
         input.cashTendered !== undefined ? input.cashTendered : current.cash_tendered;
 
+      const existingHashVersion = Number(current.intent_hash_version) === 2 ? 2 : 1;
       const previewInput: PreviewPaymentIntentInput = {
         customerId,
         allocationMode: nextMode,
@@ -613,9 +885,44 @@ export class PaymentIntentsService {
           (nextMode === "SINGLE" && current.planned_allocations[0]
             ? current.planned_allocations[0].invoiceId
             : undefined),
+        ...(existingHashVersion === 2
+          ? {
+              paymentDateEntryMode:
+                input.paymentDateEntryMode ?? current.payment_date_entry_mode,
+              actualPaymentDate:
+                input.actualPaymentDate !== undefined
+                  ? input.actualPaymentDate
+                  : current.actual_payment_date,
+              paymentMethod: input.paymentMethod ?? current.payment_method,
+              externalReference:
+                input.externalReference !== undefined
+                  ? input.externalReference
+                  : current.external_reference,
+              lateEntryReasonCode:
+                input.lateEntryReasonCode !== undefined
+                  ? input.lateEntryReasonCode
+                  : current.late_entry_reason_code,
+              lateEntryReasonNote:
+                input.lateEntryReasonNote !== undefined
+                  ? input.lateEntryReasonNote
+                  : current.late_entry_reason_note,
+              designatedReceiverStatus:
+                input.designatedReceiverStatus ?? current.designated_receiver_status,
+              designatedReceiverUserId:
+                input.designatedReceiverUserId !== undefined
+                  ? input.designatedReceiverUserId
+                  : current.designated_receiver_user_id,
+            }
+          : {}),
       };
 
-      const preview = await this.computeAllocationPreviewInTx(client, previewInput);
+      const preview = await this.computeAllocationPreviewInTx(
+        client,
+        previewInput,
+        false,
+        actor,
+        existingHashVersion
+      );
       const nextStatus: "DRAFT" | "READY" = input.confirmReady ? "READY" : "DRAFT";
 
       const updated = await updatePaymentIntentDraftOrConfirm(client, {
@@ -627,6 +934,14 @@ export class PaymentIntentsService {
         cashTendered: preview.cashTendered,
         plannedAllocations: preview.allocations,
         requestHash: preview.canonicalRequestHash,
+        actualPaymentDate: preview.actualPaymentDate,
+        paymentDateEntryMode: preview.paymentDateEntryMode,
+        paymentMethod: preview.paymentMethod,
+        externalReference: preview.externalReference,
+        lateEntryReasonCode: preview.lateEntryReasonCode,
+        lateEntryReasonNote: preview.lateEntryReasonNote,
+        designatedReceiverStatus: preview.designatedReceiverStatus,
+        designatedReceiverUserId: preview.designatedReceiverUserId,
       });
 
       await insertIntentAuditLog(client, {
@@ -661,6 +976,316 @@ export class PaymentIntentsService {
     }
   }
 
+  private async commitLockedIntentInTx(
+    client: PoolClient,
+    intent: Awaited<ReturnType<typeof lockPaymentIntentById>> & object,
+    actor: IntentActorContext,
+    notes: string | null | undefined,
+    options: {
+      cashReceiverUserId?: string;
+      receiverConfirmationReason?: string;
+      isBankVerification?: boolean;
+      bankVerificationIdempotencyKey?: string;
+      staleErrorCode?: "STALE_PREVIEW" | "STALE_ALLOCATION_REVALIDATION_REQUIRED";
+    } = {}
+  ): Promise<{
+    intent: PaymentIntentDto;
+    receipt: CombinedCollectionReceiptDto;
+  }> {
+    const isV2 = Number(intent.intent_hash_version) === 2;
+    const customerId = Number(intent.customer_id);
+    const customer = await lockCustomerForCollection(client, customerId);
+    if (!customer) {
+      throw new NotFoundError("Customer not found.", "CUSTOMER_NOT_FOUND");
+    }
+
+    const isCrossUserRecovery =
+      !options.isBankVerification && intent.created_by_user_id !== actor.userId;
+
+    let cashReceiverUserId = actor.userId;
+    let cashReceiverName = actor.fullName;
+    let receiverConfirmationReason: string | null = null;
+    let actualReceiverStatus:
+      | "LEGACY_UNVERIFIED"
+      | "RECORDED_USER"
+      | "DESIGNATED_USER"
+      | "BANK_ACCOUNT"
+      | "PENDING_OWNER_CUSTODY_VERIFICATION"
+      | "UNKNOWN_HISTORICAL" = isV2 ? "RECORDED_USER" : "LEGACY_UNVERIFIED";
+    let actualReceiverUserId: string | null = isV2 ? actor.userId : null;
+
+    if (intent.payment_method !== "CASH") {
+      cashReceiverUserId = actor.userId;
+      cashReceiverName = actor.fullName;
+      actualReceiverStatus = "BANK_ACCOUNT";
+      actualReceiverUserId = null;
+      if (options.isBankVerification && intent.created_by_user_id !== actor.userId) {
+        receiverConfirmationReason = `Owner verified ${intent.payment_method} (${intent.external_reference ?? "N/A"})`.slice(0, 500);
+      }
+    } else if (isCrossUserRecovery) {
+      if (!options.cashReceiverUserId) {
+        throw new ValidationError(
+          "Owner recovery of another cashier's intent requires explicit physical cash receiver confirmation.",
+          "CASH_RECEIVER_REQUIRED"
+        );
+      }
+      if (
+        options.cashReceiverUserId !== actor.userId &&
+        options.cashReceiverUserId !== intent.created_by_user_id
+      ) {
+        throw new ForbiddenError(
+          "Physical cash receiver must be either the submitting Owner or the originating Cashier.",
+          "INVALID_CASH_RECEIVER"
+        );
+      }
+      const trimmedConfReason = options.receiverConfirmationReason?.trim() ?? "";
+      if (trimmedConfReason.length < 5) {
+        throw new ValidationError(
+          "Cross-user recovery requires a receiver confirmation reason of at least 5 characters.",
+          "RECEIVER_CONFIRMATION_REASON_REQUIRED"
+        );
+      }
+      const receiver = await findUserSnapshotById(client, options.cashReceiverUserId);
+      if (!receiver) {
+        throw new NotFoundError("Attributed cash receiver user not found.", "USER_NOT_FOUND");
+      }
+      cashReceiverUserId = receiver.id;
+      cashReceiverName = receiver.fullName;
+      receiverConfirmationReason = trimmedConfReason;
+      actualReceiverStatus =
+        receiver.id === actor.userId ? "RECORDED_USER" : "DESIGNATED_USER";
+      actualReceiverUserId = receiver.id;
+    } else if (isV2 && intent.designated_receiver_status === "PENDING_OWNER_CUSTODY_VERIFICATION") {
+      cashReceiverUserId = actor.userId;
+      cashReceiverName = actor.fullName;
+      actualReceiverStatus = "PENDING_OWNER_CUSTODY_VERIFICATION";
+      actualReceiverUserId = null;
+    } else if (isV2 && intent.designated_receiver_status === "UNKNOWN_HISTORICAL") {
+      cashReceiverUserId = actor.userId;
+      cashReceiverName = actor.fullName;
+      actualReceiverStatus = "UNKNOWN_HISTORICAL";
+      actualReceiverUserId = null;
+    } else if (
+      isV2 &&
+      intent.designated_receiver_status === "DESIGNATED_USER" &&
+      intent.designated_receiver_user_id
+    ) {
+      const receiver = await findUserSnapshotById(
+        client,
+        intent.designated_receiver_user_id
+      );
+      if (!receiver || !receiver.isActive) {
+        throw new NotFoundError("Designated cash receiver user not found.", "USER_NOT_FOUND");
+      }
+      cashReceiverUserId = receiver.id;
+      cashReceiverName = receiver.fullName;
+      actualReceiverStatus = "DESIGNATED_USER";
+      actualReceiverUserId = receiver.id;
+    }
+
+    const invoiceIds = intent.planned_allocations.map((a) => a.invoiceId);
+    const lockedInvoices = await lockInvoicesByIdsAsc(client, invoiceIds);
+
+    // Validate actual_payment_date >= effective_sale_date for EVERY allocated invoice
+    if (isV2 && intent.actual_payment_date && invoiceIds.length > 0) {
+      const saleDates = await findEffectiveSaleDatesByInvoiceIds(client, invoiceIds);
+      for (const alloc of intent.planned_allocations) {
+        const info = saleDates.get(alloc.invoiceId);
+        if (info && intent.actual_payment_date < info.effectiveSaleDate) {
+          throw new ValidationError(
+            `Payment date (${intent.actual_payment_date}) cannot precede invoice ${info.invoiceNumber} sale date (${info.effectiveSaleDate}).`,
+            "PAYMENT_PREDATES_INVOICE_SALE_DATE"
+          );
+        }
+      }
+    }
+
+    // Verify exact authoritative balances match confirmed snapshot
+    let isStale = false;
+    const staleReasons: string[] = [];
+
+    if (intent.allocation_mode === "FIFO") {
+      const eligibleFifo = await findEligibleFifoInvoices(client, customerId);
+      const allFifoIds = [...new Set([...invoiceIds, ...eligibleFifo.map((e) => e.invoiceId)])];
+      const reLockedFifo = await lockInvoicesByIdsAsc(client, allFifoIds);
+      let remainingCents = decimalToCents(intent.payment_amount);
+      const recomputed: PlannedAllocationItem[] = [];
+      for (const inv of eligibleFifo) {
+        if (remainingCents <= 0n) break;
+        const lockedInv = reLockedFifo.get(inv.invoiceId);
+        if (!lockedInv || lockedInv.status !== "ISSUED") continue;
+        const balCents = decimalToCents(lockedInv.balanceDue);
+        if (balCents <= 0n) continue;
+        const allocCents = remainingCents < balCents ? remainingCents : balCents;
+        remainingCents -= allocCents;
+        recomputed.push({
+          invoiceId: lockedInv.invoiceId,
+          amount: centsToDecimal(allocCents),
+          expectedBalanceDue: lockedInv.balanceDue,
+        });
+      }
+      const sameFifo =
+        remainingCents === 0n &&
+        recomputed.length === intent.planned_allocations.length &&
+        recomputed.every((r, idx) => {
+          const p = intent.planned_allocations[idx];
+          return (
+            p &&
+            r.invoiceId === p.invoiceId &&
+            r.amount === p.amount &&
+            r.expectedBalanceDue === p.expectedBalanceDue
+          );
+        });
+      if (!sameFifo) {
+        isStale = true;
+        staleReasons.push("FIFO eligible invoices or outstanding balances have changed.");
+      }
+    }
+
+    for (const alloc of intent.planned_allocations) {
+      const inv = lockedInvoices.get(alloc.invoiceId);
+      if (!inv || inv.customerId !== customerId) {
+        isStale = true;
+        staleReasons.push(`Invoice ${alloc.invoiceId} missing or customer changed.`);
+        continue;
+      }
+      if (inv.status !== "ISSUED") {
+        isStale = true;
+        staleReasons.push(`Invoice ${inv.invoiceNumber} is now ${inv.status}.`);
+        continue;
+      }
+      if (
+        decimalToCents(inv.balanceDue) !== decimalToCents(alloc.expectedBalanceDue) ||
+        decimalToCents(alloc.amount) > decimalToCents(inv.balanceDue)
+      ) {
+        isStale = true;
+        staleReasons.push(
+          `Invoice ${inv.invoiceNumber} balance changed from ${alloc.expectedBalanceDue} to ${inv.balanceDue}.`
+        );
+      }
+    }
+
+    if (isStale) {
+      throw new ConflictError(
+        `Confirmed allocation preview is stale: ${staleReasons.join(" ")}`,
+        options.staleErrorCode ?? "STALE_PREVIEW"
+      );
+    }
+
+    const totalAppliedCents = decimalToCents(intent.payment_amount);
+    const { cashTendered, changeReturned } = computeCashTenderedAndChange(
+      totalAppliedCents,
+      intent.cash_tendered
+    );
+
+    const batch = await insertCollectionBatch(client, {
+      paymentIntentId: intent.id,
+      customerId,
+      customerNameSnapshot: customer.fullName,
+      customerPhoneSnapshot: customer.phone,
+      allocationMode: intent.allocation_mode,
+      totalAppliedAmount: intent.payment_amount,
+      cashTendered,
+      changeReturned,
+      cashierUserId: cashReceiverUserId,
+      submittedByUserId: actor.userId,
+      receiverConfirmationReason,
+      receivedByNameSnapshot: cashReceiverName,
+      idempotencyKey: `col:${intent.id}`,
+      notes: notes?.trim() ? notes.trim() : null,
+      paymentMethod: isV2 ? intent.payment_method : "CASH",
+      externalReference: isV2 ? intent.external_reference : null,
+      recordedPaymentDate: isV2 ? intent.actual_payment_date : null,
+      paymentDateEntryMode: isV2 ? intent.payment_date_entry_mode : "LEGACY_INFERRED",
+      actualReceiverStatus,
+      actualReceiverUserId,
+      lateEntryReasonCode: isV2 ? intent.late_entry_reason_code : null,
+      lateEntryReasonNote: isV2 ? intent.late_entry_reason_note : null,
+    });
+
+    for (const alloc of intent.planned_allocations) {
+      const inv = lockedInvoices.get(alloc.invoiceId) as EligibleInvoiceBalanceRow;
+      const prevBalCents = decimalToCents(inv.balanceDue);
+      const allocCents = decimalToCents(alloc.amount);
+      const resBalCents = prevBalCents - allocCents;
+
+      await insertCashPayment(client, {
+        invoiceId: alloc.invoiceId,
+        cashierUserId: cashReceiverUserId,
+        amount: alloc.amount,
+        idempotencyKey: buildChildPaymentIdempotencyKey(intent.id, alloc.invoiceId),
+        notes: notes?.trim() ? notes.trim() : null,
+        cashTendered: null,
+        changeReturned: null,
+        previousBalanceSnapshot: centsToDecimal(prevBalCents),
+        resultingBalanceSnapshot: centsToDecimal(resBalCents),
+        effectiveInvoiceLiabilitySnapshot: inv.effectiveGrandTotal,
+        receivedByNameSnapshot: cashReceiverName,
+        snapshotVersion: 1,
+        collectionBatchId: batch.id,
+        paymentMethod: isV2 ? intent.payment_method : "CASH",
+        externalReference: isV2 ? intent.external_reference : null,
+        recordedPaymentDate: isV2 ? intent.actual_payment_date : null,
+        paymentDateEntryMode: isV2 ? intent.payment_date_entry_mode : "LEGACY_INFERRED",
+        actualReceiverStatus,
+        actualReceiverUserId,
+        lateEntryReasonCode: isV2 ? intent.late_entry_reason_code : null,
+        lateEntryReasonNote: isV2 ? intent.late_entry_reason_note : null,
+      });
+    }
+
+    const committedIntent = await markPaymentIntentCommitted(client, {
+      intentId: intent.id,
+      committedBatchId: batch.id,
+      ...(options.isBankVerification
+        ? {
+            bankVerificationStatus: "VERIFIED" as const,
+            bankVerificationIdempotencyKey: options.bankVerificationIdempotencyKey,
+            verifiedByOwnerId: actor.userId,
+          }
+        : {}),
+    });
+
+    await insertIntentAuditLog(client, {
+      userId: actor.userId,
+      action: options.isBankVerification
+        ? "PAYMENT_INTENT_BANK_VERIFIED"
+        : isCrossUserRecovery
+          ? "PAYMENT_INTENT_OWNER_RECOVERY"
+          : "PAYMENT_INTENT_COMMITTED",
+      entityId: intent.id,
+      details: {
+        collectionBatchId: batch.id,
+        collectionNumber: batch.collectionNumber,
+        totalAppliedAmount: intent.payment_amount,
+        allocationCount: intent.planned_allocations.length,
+        paymentMethod: intent.payment_method,
+        externalReference: intent.external_reference,
+        createdByUserId: intent.created_by_user_id,
+        submittedByUserId: actor.userId,
+        cashReceiverUserId,
+        actualReceiverStatus,
+        receiverConfirmationReason,
+      },
+      ipAddress: actor.ipAddress,
+    });
+
+    await client.query("COMMIT");
+
+    const receipt = await findCombinedCollectionReceiptById(client, batch.id);
+    if (!receipt) {
+      throw new NotFoundError(
+        "Collection receipt not found after commit.",
+        "RECEIPT_NOT_FOUND"
+      );
+    }
+
+    return {
+      intent: mapIntentRowToDto(committedIntent),
+      receipt,
+    };
+  }
+
   async submitReadyIntent(
     intentId: string,
     input: SubmitPaymentIntentInput,
@@ -668,7 +1293,8 @@ export class PaymentIntentsService {
   ): Promise<{
     replayed: boolean;
     intent: PaymentIntentDto;
-    receipt: CombinedCollectionReceiptDto;
+    receipt: CombinedCollectionReceiptDto | null;
+    pendingBankVerification?: boolean;
   }> {
     const maxAttempts = 3;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -740,209 +1366,90 @@ export class PaymentIntentsService {
           );
         }
 
-        const customerId = Number(intent.customer_id);
-        const customer = await lockCustomerForCollection(client, customerId);
-        if (!customer) {
-          throw new NotFoundError("Customer not found.", "CUSTOMER_NOT_FOUND");
-        }
-
-        // Option B physical cash receiver attribution
-        const isCrossUserRecovery = intent.created_by_user_id !== actor.userId;
-        let cashReceiverUserId = actor.userId;
-        let cashReceiverName = actor.fullName;
-        let receiverConfirmationReason: string | null = null;
-
-        if (isCrossUserRecovery) {
-          if (!input.cashReceiverUserId) {
-            throw new ValidationError(
-              "Owner recovery of another cashier's intent requires explicit physical cash receiver confirmation.",
-              "CASH_RECEIVER_REQUIRED"
-            );
-          }
-          if (
-            input.cashReceiverUserId !== actor.userId &&
-            input.cashReceiverUserId !== intent.created_by_user_id
-          ) {
-            throw new ForbiddenError(
-              "Physical cash receiver must be either the submitting Owner or the originating Cashier.",
-              "INVALID_CASH_RECEIVER"
-            );
-          }
-          const trimmedConfReason = input.receiverConfirmationReason?.trim() ?? "";
-          if (trimmedConfReason.length < 5) {
-            throw new ValidationError(
-              "Cross-user recovery requires a receiver confirmation reason of at least 5 characters.",
-              "RECEIVER_CONFIRMATION_REASON_REQUIRED"
-            );
-          }
-          const receiver = await findUserSnapshotById(client, input.cashReceiverUserId);
-          if (!receiver) {
-            throw new NotFoundError("Attributed cash receiver user not found.", "USER_NOT_FOUND");
-          }
-          cashReceiverUserId = receiver.id;
-          cashReceiverName = receiver.fullName;
-          receiverConfirmationReason = trimmedConfReason;
-        }
-
-        const invoiceIds = intent.planned_allocations.map((a) => a.invoiceId);
-        const lockedInvoices = await lockInvoicesByIdsAsc(client, invoiceIds);
-
-        // Verify exact authoritative balances match confirmed snapshot
-        let isStale = false;
-        const staleReasons: string[] = [];
-
-        if (intent.allocation_mode === "FIFO") {
-          const eligibleFifo = await findEligibleFifoInvoices(client, customerId);
-          const allFifoIds = [...new Set([...invoiceIds, ...eligibleFifo.map((e) => e.invoiceId)])];
-          const reLockedFifo = await lockInvoicesByIdsAsc(client, allFifoIds);
-          let remainingCents = decimalToCents(intent.payment_amount);
-          const recomputed: PlannedAllocationItem[] = [];
-          for (const inv of eligibleFifo) {
-            if (remainingCents <= 0n) break;
-            const lockedInv = reLockedFifo.get(inv.invoiceId);
-            if (!lockedInv || lockedInv.status !== "ISSUED") continue;
-            const balCents = decimalToCents(lockedInv.balanceDue);
-            if (balCents <= 0n) continue;
-            const allocCents = remainingCents < balCents ? remainingCents : balCents;
-            remainingCents -= allocCents;
-            recomputed.push({
-              invoiceId: lockedInv.invoiceId,
-              amount: centsToDecimal(allocCents),
-              expectedBalanceDue: lockedInv.balanceDue,
-            });
-          }
-          const sameFifo =
-            remainingCents === 0n &&
-            recomputed.length === intent.planned_allocations.length &&
-            recomputed.every((r, idx) => {
-              const p = intent.planned_allocations[idx];
-              return (
-                p &&
-                r.invoiceId === p.invoiceId &&
-                r.amount === p.amount &&
-                r.expectedBalanceDue === p.expectedBalanceDue
-              );
-            });
-          if (!sameFifo) {
-            isStale = true;
-            staleReasons.push("FIFO eligible invoices or outstanding balances have changed.");
-          }
-        }
-
-        for (const alloc of intent.planned_allocations) {
-          const inv = lockedInvoices.get(alloc.invoiceId);
-          if (!inv || inv.customerId !== customerId) {
-            isStale = true;
-            staleReasons.push(`Invoice ${alloc.invoiceId} missing or customer changed.`);
-            continue;
-          }
-          if (inv.status !== "ISSUED") {
-            isStale = true;
-            staleReasons.push(`Invoice ${inv.invoiceNumber} is now ${inv.status}.`);
-            continue;
-          }
-          if (
-            decimalToCents(inv.balanceDue) !== decimalToCents(alloc.expectedBalanceDue) ||
-            decimalToCents(alloc.amount) > decimalToCents(inv.balanceDue)
-          ) {
-            isStale = true;
-            staleReasons.push(
-              `Invoice ${inv.invoiceNumber} balance changed from ${alloc.expectedBalanceDue} to ${inv.balanceDue}.`
-            );
-          }
-        }
-
-        if (isStale) {
-          throw new ConflictError(
-            `Confirmed allocation preview is stale: ${staleReasons.join(" ")}`,
-            "STALE_PREVIEW"
-          );
-        }
-
-        const totalAppliedCents = decimalToCents(intent.payment_amount);
-        const { cashTendered, changeReturned } = computeCashTenderedAndChange(
-          totalAppliedCents,
-          intent.cash_tendered
-        );
-
-        const batch = await insertCollectionBatch(client, {
-          paymentIntentId: intent.id,
-          customerId,
-          customerNameSnapshot: customer.fullName,
-          customerPhoneSnapshot: customer.phone,
-          allocationMode: intent.allocation_mode,
-          totalAppliedAmount: intent.payment_amount,
-          cashTendered,
-          changeReturned,
-          cashierUserId: cashReceiverUserId,
-          submittedByUserId: actor.userId,
-          receiverConfirmationReason,
-          receivedByNameSnapshot: cashReceiverName,
-          idempotencyKey: `col:${intent.id}`,
-          notes: input.notes?.trim() ? input.notes.trim() : null,
-        });
-
-        for (const alloc of intent.planned_allocations) {
-          const inv = lockedInvoices.get(alloc.invoiceId) as EligibleInvoiceBalanceRow;
-          const prevBalCents = decimalToCents(inv.balanceDue);
-          const allocCents = decimalToCents(alloc.amount);
-          const resBalCents = prevBalCents - allocCents;
-
-          await insertCashPayment(client, {
-            invoiceId: alloc.invoiceId,
-            cashierUserId: cashReceiverUserId,
-            amount: alloc.amount,
-            idempotencyKey: buildChildPaymentIdempotencyKey(intent.id, alloc.invoiceId),
-            notes: input.notes?.trim() ? input.notes.trim() : null,
-            cashTendered: null,
-            changeReturned: null,
-            previousBalanceSnapshot: centsToDecimal(prevBalCents),
-            resultingBalanceSnapshot: centsToDecimal(resBalCents),
-            effectiveInvoiceLiabilitySnapshot: inv.effectiveGrandTotal,
-            receivedByNameSnapshot: cashReceiverName,
-            snapshotVersion: 1,
-            collectionBatchId: batch.id,
+        const isV2 = Number(intent.intent_hash_version) === 2;
+        if (isV2 && isStage17BusinessDatesEnabled()) {
+          assertSameDayNotCrossedMidnight({
+            entryMode: intent.payment_date_entry_mode,
+            frozenDate: intent.actual_payment_date,
+            label: "payment date",
           });
         }
 
-        const committedIntent = await markPaymentIntentCommitted(client, {
-          intentId: intent.id,
-          committedBatchId: batch.id,
-        });
+        // Cashier-entered non-cash payment: transition to PENDING_BANK_VERIFICATION without reducing balances
+        if (
+          intent.payment_method !== "CASH" &&
+          actor.role === "CASHIER" &&
+          intent.bank_verification_status !== "VERIFIED"
+        ) {
+          if (intent.bank_verification_status === "PENDING_BANK_VERIFICATION") {
+            await client.query("COMMIT");
+            return {
+              replayed: true,
+              intent: mapIntentRowToDto(intent),
+              receipt: null,
+              pendingBankVerification: true,
+            };
+          }
 
-        await insertIntentAuditLog(client, {
-          userId: actor.userId,
-          action: isCrossUserRecovery
-            ? "PAYMENT_INTENT_OWNER_RECOVERY"
-            : "PAYMENT_INTENT_COMMITTED",
-          entityId: intent.id,
-          details: {
-            collectionBatchId: batch.id,
-            collectionNumber: batch.collectionNumber,
-            totalAppliedAmount: intent.payment_amount,
-            allocationCount: intent.planned_allocations.length,
-            createdByUserId: intent.created_by_user_id,
-            submittedByUserId: actor.userId,
-            cashReceiverUserId,
-            receiverConfirmationReason,
-          },
-          ipAddress: actor.ipAddress,
-        });
-
-        await client.query("COMMIT");
-
-        const receipt = await findCombinedCollectionReceiptById(client, batch.id);
-        if (!receipt) {
-          throw new NotFoundError(
-            "Collection receipt not found after commit.",
-            "RECEIPT_NOT_FOUND"
+          const pendingRes = await client.query<typeof intent>(
+            `UPDATE public.payment_intents
+             SET bank_verification_status = 'PENDING_BANK_VERIFICATION'
+             WHERE id = $1
+             RETURNING id, client_intent_key, customer_id, created_by_user_id, allocation_mode,
+               payment_amount::numeric(12, 2)::text AS payment_amount,
+               cash_tendered::numeric(12, 2)::text AS cash_tendered,
+               planned_allocations, initial_request_hash, request_hash, revision, status,
+               ready_at::text AS ready_at, expires_at::text AS expires_at, committed_batch_id,
+               committed_at::text AS committed_at, cancelled_by_user_id, cancelled_at::text AS cancelled_at,
+               cancellation_reason, cash_reconciliation_decision, superseded_by_intent_id,
+               intent_hash_version, actual_payment_date::text AS actual_payment_date,
+               payment_date_entry_mode, payment_method, external_reference,
+               late_entry_reason_code, late_entry_reason_note,
+               designated_receiver_status, designated_receiver_user_id,
+               bank_verification_status, bank_verification_idempotency_key,
+               verified_by_owner_id, verified_at::text AS verified_at, rejection_reason,
+               created_at::text AS created_at, updated_at::text AS updated_at`,
+            [intent.id]
           );
+
+          await insertIntentAuditLog(client, {
+            userId: actor.userId,
+            action: "PAYMENT_INTENT_PENDING_BANK_VERIFICATION",
+            entityId: intent.id,
+            details: {
+              paymentMethod: intent.payment_method,
+              externalReference: intent.external_reference,
+              paymentAmount: intent.payment_amount,
+              actualPaymentDate: intent.actual_payment_date,
+            },
+            ipAddress: actor.ipAddress,
+          });
+
+          await client.query("COMMIT");
+          return {
+            replayed: false,
+            intent: mapIntentRowToDto(pendingRes.rows[0]),
+            receipt: null,
+            pendingBankVerification: true,
+          };
         }
+
+        const committed = await this.commitLockedIntentInTx(
+          client,
+          intent,
+          actor,
+          input.notes,
+          {
+            cashReceiverUserId: input.cashReceiverUserId,
+            receiverConfirmationReason: input.receiverConfirmationReason,
+            staleErrorCode: "STALE_PREVIEW",
+          }
+        );
 
         return {
           replayed: false,
-          intent: mapIntentRowToDto(committedIntent),
-          receipt,
+          intent: committed.intent,
+          receipt: committed.receipt,
         };
       } catch (err) {
         await client.query("ROLLBACK").catch(() => undefined);
@@ -1300,5 +1807,233 @@ export class PaymentIntentsService {
       );
     }
     return receipt;
+  }
+
+  async listPendingBankVerifications(
+    actor: IntentActorContext
+  ): Promise<PendingBankVerificationItemDto[]> {
+    if (actor.role !== "OWNER") {
+      throw new ForbiddenError(
+        "Only an OWNER may list pending bank payment verifications.",
+        "FORBIDDEN"
+      );
+    }
+    return findPendingBankVerifications(this.pool);
+  }
+
+  async verifyBankPaymentIntent(
+    intentId: string,
+    input: { idempotencyKey: string; notes?: string | null },
+    actor: IntentActorContext
+  ): Promise<{
+    replayed: boolean;
+    intent: PaymentIntentDto;
+    receipt: CombinedCollectionReceiptDto;
+  }> {
+    if (actor.role !== "OWNER") {
+      throw new ForbiddenError(
+        "Only an OWNER may verify pending bank payments.",
+        "FORBIDDEN"
+      );
+    }
+    const idempKey = input.idempotencyKey.trim();
+    if (idempKey.length < 16 || idempKey.length > 128) {
+      throw new ValidationError(
+        "Valid verification idempotencyKey (16-128 chars) is required.",
+        "VALIDATION_ERROR"
+      );
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const intent = await lockPaymentIntentById(client, intentId);
+      if (!intent) {
+        throw new NotFoundError("Payment intent not found.", "INTENT_NOT_FOUND");
+      }
+
+      if (
+        intent.status === "COMMITTED" &&
+        intent.bank_verification_status === "VERIFIED"
+      ) {
+        if (intent.bank_verification_idempotency_key === idempKey) {
+          if (intent.committed_batch_id === null) {
+            throw new ConflictError(
+              "Verified intent is missing collection batch linkage.",
+              "INTERNAL_INCONSISTENCY"
+            );
+          }
+          await client.query("COMMIT");
+          const receipt = await findCombinedCollectionReceiptById(
+            client,
+            Number(intent.committed_batch_id)
+          );
+          if (!receipt) {
+            throw new NotFoundError(
+              "Collection receipt not found for verified intent.",
+              "RECEIPT_NOT_FOUND"
+            );
+          }
+          return {
+            replayed: true,
+            intent: mapIntentRowToDto(intent),
+            receipt,
+          };
+        }
+        throw new ConflictError(
+          "This bank payment intent has already been verified with a different idempotency key.",
+          "ALREADY_VERIFIED"
+        );
+      }
+
+      if (intent.bank_verification_status === "REJECTED" || intent.status === "CANCELLED") {
+        throw new ConflictError(
+          "Cannot verify a rejected or cancelled bank payment intent.",
+          "INTENT_REJECTED_OR_CANCELLED"
+        );
+      }
+
+      if (
+        intent.status !== "READY" ||
+        intent.bank_verification_status !== "PENDING_BANK_VERIFICATION" ||
+        intent.payment_method === "CASH"
+      ) {
+        throw new ConflictError(
+          "Payment intent is not awaiting Owner bank verification.",
+          "NOT_PENDING_BANK_VERIFICATION"
+        );
+      }
+
+      const committed = await this.commitLockedIntentInTx(
+        client,
+        intent,
+        actor,
+        input.notes ?? `${intent.payment_method} verified (Ref: ${intent.external_reference ?? "N/A"})`,
+        {
+          isBankVerification: true,
+          bankVerificationIdempotencyKey: idempKey,
+          staleErrorCode: "STALE_ALLOCATION_REVALIDATION_REQUIRED",
+        }
+      );
+
+      return {
+        replayed: false,
+        intent: committed.intent,
+        receipt: committed.receipt,
+      };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async rejectBankPaymentIntent(
+    intentId: string,
+    input: { idempotencyKey: string; reason: string },
+    actor: IntentActorContext
+  ): Promise<{
+    replayed: boolean;
+    intent: PaymentIntentDto;
+  }> {
+    if (actor.role !== "OWNER") {
+      throw new ForbiddenError(
+        "Only an OWNER may reject pending bank payments.",
+        "FORBIDDEN"
+      );
+    }
+    const idempKey = input.idempotencyKey.trim();
+    if (idempKey.length < 16 || idempKey.length > 128) {
+      throw new ValidationError(
+        "Valid rejection idempotencyKey (16-128 chars) is required.",
+        "VALIDATION_ERROR"
+      );
+    }
+    const reason = input.reason.trim();
+    if (reason.length < 5 || reason.length > 300) {
+      throw new ValidationError(
+        "Rejection reason must be between 5 and 300 characters.",
+        "VALIDATION_ERROR"
+      );
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const intent = await lockPaymentIntentById(client, intentId);
+      if (!intent) {
+        throw new NotFoundError("Payment intent not found.", "INTENT_NOT_FOUND");
+      }
+
+      if (
+        intent.status === "CANCELLED" &&
+        intent.bank_verification_status === "REJECTED"
+      ) {
+        if (intent.bank_verification_idempotency_key === idempKey) {
+          await client.query("COMMIT");
+          return {
+            replayed: true,
+            intent: mapIntentRowToDto(intent),
+          };
+        }
+        throw new ConflictError(
+          "This bank payment intent has already been rejected with a different idempotency key.",
+          "ALREADY_REJECTED"
+        );
+      }
+
+      if (intent.status === "COMMITTED" || intent.bank_verification_status === "VERIFIED") {
+        throw new ConflictError(
+          "Cannot reject an already verified/committed payment intent.",
+          "ALREADY_VERIFIED"
+        );
+      }
+
+      if (
+        intent.status !== "READY" ||
+        intent.bank_verification_status !== "PENDING_BANK_VERIFICATION"
+      ) {
+        throw new ConflictError(
+          "Payment intent is not awaiting Owner bank verification.",
+          "NOT_PENDING_BANK_VERIFICATION"
+        );
+      }
+
+      const cancelled = await cancelPaymentIntentRow(client, {
+        intentId: intent.id,
+        cancelledByUserId: actor.userId,
+        reason,
+        cashReconciliationDecision: "NOT_COLLECTED",
+        bankVerificationStatus: "REJECTED",
+        bankVerificationIdempotencyKey: idempKey,
+        verifiedByOwnerId: actor.userId,
+        rejectionReason: reason,
+      });
+
+      await insertIntentAuditLog(client, {
+        userId: actor.userId,
+        action: "PAYMENT_INTENT_BANK_REJECTED",
+        entityId: intent.id,
+        details: {
+          paymentMethod: intent.payment_method,
+          externalReference: intent.external_reference,
+          paymentAmount: intent.payment_amount,
+          reason,
+        },
+        ipAddress: actor.ipAddress,
+      });
+
+      await client.query("COMMIT");
+      return {
+        replayed: false,
+        intent: mapIntentRowToDto(cancelled),
+      };
+    } catch (err) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 }

@@ -13,10 +13,19 @@ import {
   updatePaymentIntent,
 } from "../../api/billing.ts";
 import { ApiError } from "../../api/client.ts";
+import { BusinessDateSelector } from "../../components/ui/BusinessDateSelector.tsx";
 import { Icon } from "../../components/ui/Icon.tsx";
 import { ErrorBanner } from "../../components/ui/StateFeedback.tsx";
 import { useAuth } from "../../context/AuthContext.tsx";
 import { useLanguage } from "../../i18n/LanguageContext.tsx";
+import {
+  STAGE17_PAYMENT_METHODS,
+  validateBusinessDateClient,
+  type CashCustodyStatus,
+  type DateEntryMode,
+  type LateEntryReasonCode,
+  type Stage17PaymentMethod,
+} from "../../utils/stage17.ts";
 import type {
   AllocationMode,
   AllocationPreviewResult,
@@ -49,7 +58,7 @@ export function CollectCustomerPaymentModal({
   onSuccess,
 }: CollectCustomerPaymentModalProps) {
   const { t } = useLanguage();
-  const { user } = useAuth();
+  const { user, features } = useAuth();
   const isOwner = user?.role === "OWNER";
 
   const [customer, setCustomer] = useState<CustomerDetail | null>(null);
@@ -70,6 +79,17 @@ export function CollectCustomerPaymentModal({
   const [cashTendered, setCashTendered] = useState("");
   const [notes, setNotes] = useState("");
   const [manualAmounts, setManualAmounts] = useState<Record<number, string>>({});
+
+  // Stage 17C: Business dates, non-cash bank verification & historical cash custody
+  const [paymentMethod, setPaymentMethod] = useState<Stage17PaymentMethod>("CASH");
+  const [externalReference, setExternalReference] = useState("");
+  const [paymentDateEntryMode, setPaymentDateEntryMode] = useState<DateEntryMode>("SAME_DAY");
+  const [actualPaymentDate, setActualPaymentDate] = useState<string>(features.colomboToday);
+  const [lateEntryReasonCode, setLateEntryReasonCode] = useState<LateEntryReasonCode | "">("");
+  const [lateEntryReasonNote, setLateEntryReasonNote] = useState("");
+  const [designatedReceiverStatus, setDesignatedReceiverStatus] =
+    useState<CashCustodyStatus>("ACTOR_SELF");
+  const [pendingBankSubmitted, setPendingBankSubmitted] = useState(false);
 
   const [clientIntentKey, setClientIntentKey] = useState(() => generateClientUuid());
   const [activeIntent, setActiveIntent] = useState<PaymentIntentDto | null>(null);
@@ -195,9 +215,33 @@ export function CollectCustomerPaymentModal({
       return;
     }
 
-    if (cashTendered.trim() !== "") {
+    const isCashPayment = !features.stage17NonCashEnabled || paymentMethod === "CASH";
+
+    if (isCashPayment && cashTendered.trim() !== "") {
       if (tenderedCents === null || tenderedCents < paymentCents) {
         setActionError("Cash tendered cannot be less than payment amount.");
+        return;
+      }
+    }
+
+    if (!isCashPayment && externalReference.trim().length < 3) {
+      setActionError(
+        "Bank slip or transfer reference (at least 3 characters) is required for non-cash payments."
+      );
+      return;
+    }
+
+    if (features.stage17BusinessDatesEnabled) {
+      const dateErr = validateBusinessDateClient({
+        dateEntryMode: paymentDateEntryMode,
+        businessDate: actualPaymentDate,
+        lateEntryReasonCode,
+        lateEntryReasonNote,
+        isOwner,
+        colomboToday: features.colomboToday,
+      });
+      if (dateErr) {
+        setActionError(dateErr);
         return;
       }
     }
@@ -235,7 +279,8 @@ export function CollectCustomerPaymentModal({
         customerId,
         allocationMode: mode,
         paymentAmount: centsToLkr(paymentCents),
-        cashTendered: tenderedCents !== null ? centsToLkr(tenderedCents) : null,
+        cashTendered:
+          isCashPayment && tenderedCents !== null ? centsToLkr(tenderedCents) : null,
         manualAllocations:
           mode === "MANUAL"
             ? manualSelection.entries.map((e) => ({
@@ -245,12 +290,41 @@ export function CollectCustomerPaymentModal({
             : undefined,
       };
 
+      const stage17IntentFields = {
+        ...(features.stage17NonCashEnabled
+          ? {
+              paymentMethod,
+              ...(paymentMethod !== "CASH"
+                ? { externalReference: externalReference.trim() }
+                : {}),
+            }
+          : {}),
+        ...(features.stage17BusinessDatesEnabled
+          ? {
+              paymentDateEntryMode,
+              ...(paymentDateEntryMode === "LATE_ENTRY"
+                ? {
+                    actualPaymentDate,
+                    lateEntryReasonCode,
+                    ...(lateEntryReasonNote.trim()
+                      ? { lateEntryReasonNote: lateEntryReasonNote.trim() }
+                      : {}),
+                  }
+                : {}),
+              ...(isCashPayment && paymentDateEntryMode === "LATE_ENTRY"
+                ? { designatedReceiverStatus }
+                : {}),
+            }
+          : {}),
+      };
+
       const previewRes = await previewPaymentIntent(payload);
       setPreview(previewRes);
 
       if (!activeIntent) {
         const created = await createOrRecoverPaymentIntent({
           ...payload,
+          ...stage17IntentFields,
           clientIntentKey,
         });
         setActiveIntent(created.intent);
@@ -261,6 +335,7 @@ export function CollectCustomerPaymentModal({
           paymentAmount: payload.paymentAmount,
           cashTendered: payload.cashTendered,
           manualAllocations: payload.manualAllocations,
+          ...stage17IntentFields,
         });
         setActiveIntent(updated.intent);
         setOtherCashierWarning(updated.otherCashierReadyWarning);
@@ -329,7 +404,12 @@ export function CollectCustomerPaymentModal({
         ...(receiverConfirmationReason ? { receiverConfirmationReason } : {}),
       });
       setActiveIntent(submitted.intent);
-      onSuccess(submitted.receipt);
+      if (submitted.pendingBankVerification || !submitted.receipt) {
+        setPendingBankSubmitted(true);
+        await loadWorkspace();
+      } else {
+        onSuccess(submitted.receipt);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.code === "STALE_PREVIEW") {
         setStalePreviewError(err.message);
@@ -383,7 +463,11 @@ export function CollectCustomerPaymentModal({
         const res = await submitPaymentIntent(fresh.id, {
           requestHash: fresh.requestHash,
         });
-        onSuccess(res.receipt);
+        if (res.receipt) {
+          onSuccess(res.receipt);
+        } else {
+          await loadWorkspace();
+        }
       } else {
         await loadWorkspace();
       }
@@ -775,6 +859,127 @@ export function CollectCustomerPaymentModal({
                   </div>
                 </div>
               </div>
+
+              {pendingBankSubmitted && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+                >
+                  <p className="font-extrabold">{t("pendingBankSubmittedTitle")}</p>
+                  <p className="mt-1 text-xs">{t("pendingBankSubmittedBody")}</p>
+                </div>
+              )}
+
+              {features.stage17NonCashEnabled && (
+                <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="multi-payment-method"
+                      className="mb-1 block text-xs font-bold text-slate-700"
+                    >
+                      {t("paymentMethodLabel")}
+                    </label>
+                    <select
+                      id="multi-payment-method"
+                      disabled={isLockedReady}
+                      value={paymentMethod}
+                      onChange={(e) => {
+                        setPaymentMethod(e.target.value as Stage17PaymentMethod);
+                        setPreview(null);
+                      }}
+                      className="form-control text-sm font-semibold"
+                    >
+                      {STAGE17_PAYMENT_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {m === "CASH"
+                            ? t("paymentMethodCash")
+                            : m === "BANK_DEPOSIT"
+                              ? t("paymentMethodBankDeposit")
+                              : t("paymentMethodBankTransfer")}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {paymentMethod !== "CASH" && (
+                    <div>
+                      <label
+                        htmlFor="multi-payment-reference"
+                        className="mb-1 block text-xs font-bold text-slate-700"
+                      >
+                        {t("externalReferenceLabel")} *
+                      </label>
+                      <input
+                        id="multi-payment-reference"
+                        type="text"
+                        disabled={isLockedReady}
+                        maxLength={120}
+                        value={externalReference}
+                        onChange={(e) => setExternalReference(e.target.value)}
+                        placeholder={t("externalReferencePlaceholder")}
+                        className="form-control text-sm font-semibold"
+                      />
+                    </div>
+                  )}
+
+                  {paymentMethod !== "CASH" && !isOwner && (
+                    <div className="sm:col-span-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+                      <span className="mr-2 inline-block rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-extrabold uppercase text-amber-900">
+                        {t("pendingBankVerificationBadge")}
+                      </span>
+                      {t("pendingBankVerificationNotice")}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {features.stage17BusinessDatesEnabled && (
+                <div className="space-y-3">
+                  <BusinessDateSelector
+                    label={t("actualPaymentDateLabel")}
+                    mode={paymentDateEntryMode}
+                    onChangeMode={setPaymentDateEntryMode}
+                    businessDate={actualPaymentDate}
+                    onChangeBusinessDate={setActualPaymentDate}
+                    reasonCode={lateEntryReasonCode}
+                    onChangeReasonCode={setLateEntryReasonCode}
+                    reasonNote={lateEntryReasonNote}
+                    onChangeReasonNote={setLateEntryReasonNote}
+                    colomboToday={features.colomboToday}
+                    isOwner={isOwner}
+                    disabled={isLockedReady}
+                  />
+
+                  {(!features.stage17NonCashEnabled || paymentMethod === "CASH") &&
+                    paymentDateEntryMode === "LATE_ENTRY" && (
+                      <label className="block rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <span className="form-label">{t("cashCustodyLabel")}</span>
+                        <select
+                          name="multiCashCustodyStatus"
+                          disabled={isLockedReady}
+                          value={designatedReceiverStatus}
+                          onChange={(e) =>
+                            setDesignatedReceiverStatus(
+                              e.target.value as CashCustodyStatus
+                            )
+                          }
+                          className="form-control mt-1 text-sm font-semibold"
+                        >
+                          <option value="ACTOR_SELF">{t("custodyActorSelf")}</option>
+                          <option value="PENDING_OWNER_CUSTODY_VERIFICATION">
+                            {t("custodyPendingOwnerVerification")}
+                          </option>
+                          <option value="UNKNOWN_HISTORICAL">
+                            {t("custodyUnknownHistorical")}
+                          </option>
+                        </select>
+                        <span className="mt-1 block text-[11px] text-slate-500">
+                          {t("historicalCashCustodyHint")}
+                        </span>
+                      </label>
+                    )}
+                </div>
+              )}
 
               {/* Manual Invoice Table or FIFO Preview */}
               {mode === "MANUAL" ? (

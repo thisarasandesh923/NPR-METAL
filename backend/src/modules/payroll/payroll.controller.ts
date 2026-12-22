@@ -75,13 +75,29 @@ const salaryPaymentSchema = z.object({
   idempotencyKey: z.string().trim().min(16).max(64),
 });
 
-const expenseSchema = z.object({
-  expenseDate: z.string().regex(DATE_REGEX),
-  category: z.string().trim().min(2).max(60),
-  description: z.string().trim().min(3).max(500),
-  amount: z.union([z.string().trim().min(1), z.number().finite()]),
-  idempotencyKey: z.string().trim().min(16).max(64),
-});
+const expenseSchema = z
+  .object({
+    expenseDate: z.string().regex(DATE_REGEX).optional(),
+    dateEntryMode: z.enum(["SAME_DAY", "LATE_ENTRY"]).optional(),
+    expenseOccurrenceDate: z.string().regex(DATE_REGEX).nullable().optional(),
+    actualPaidDate: z.string().regex(DATE_REGEX).nullable().optional(),
+    paidFromCustody: z
+      .enum(["CASHIER_DRAWER", "OWNER_SAFE", "BANK_ACCOUNT"])
+      .optional(),
+    lateEntryReasonCode: z.string().trim().max(40).nullable().optional(),
+    lateEntryReasonNote: z.string().trim().max(300).nullable().optional(),
+    category: z.string().trim().min(2).max(60),
+    description: z.string().trim().min(3).max(500),
+    amount: z.union([z.string().trim().min(1), z.number().finite()]),
+    idempotencyKey: z.string().trim().min(16).max(64),
+  })
+  .refine(
+    (d) =>
+      Boolean(d.expenseDate) ||
+      Boolean(d.actualPaidDate) ||
+      d.dateEntryMode === "SAME_DAY",
+    { message: "expenseDate or actualPaidDate is required." }
+  );
 
 const correctExpenseSchema = z.object({
   adjustmentType: z.enum(["ENTRY_REVERSAL", "CASH_RECOVERY"]),

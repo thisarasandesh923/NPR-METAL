@@ -9,6 +9,12 @@ export interface AuthUser {
   role: UserRole;
 }
 
+export interface Stage17FeatureFlags {
+  stage17BusinessDatesEnabled: boolean;
+  stage17NonCashEnabled: boolean;
+  colomboToday: string;
+}
+
 export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
 export type AppScreen =
@@ -24,7 +30,10 @@ export type AppScreen =
   | "approvals"
   | "workers-machines"
   | "payroll"
-  | "cashier-admin";
+  | "cashier-admin"
+  | "bank-verifications"
+  | "historical-recovery"
+  | "cash-accountability";
 
 export function isValidUserRole(value: unknown): value is UserRole {
   return value === "OWNER" || value === "CASHIER";

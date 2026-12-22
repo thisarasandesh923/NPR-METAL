@@ -215,6 +215,10 @@ export async function insertDraftInvoice(
     invoiceRemarks?: string | null;
     invoiceIssuanceIntentId?: string | null;
     replacedFromInvoiceId?: number | null;
+    recordedSaleDate?: string | null;
+    saleDateEntryMode?: "LEGACY_INFERRED" | "SAME_DAY" | "LATE_ENTRY";
+    lateEntryReasonCode?: string | null;
+    lateEntryReasonNote?: string | null;
   }
 ): Promise<{ id: number; invoiceNumber: string }> {
   const res = await client.query<{ id: string | number; invoice_number: string }>(
@@ -233,8 +237,12 @@ export async function insertDraftInvoice(
        unit_snapshot,
        invoice_remarks,
        invoice_issuance_intent_id,
-       replaced_from_invoice_id
-     ) VALUES ($1, $2, $3, $4, $5, $6, 0.00, $6, 'DRAFT', $7, $8, $9, $10, $11, $12)
+       replaced_from_invoice_id,
+       recorded_sale_date,
+       sale_date_entry_mode,
+       late_entry_reason_code,
+       late_entry_reason_note
+     ) VALUES ($1, $2, $3, $4, $5, $6, 0.00, $6, 'DRAFT', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
      RETURNING id, invoice_number`,
     [
       params.customerId,
@@ -249,6 +257,10 @@ export async function insertDraftInvoice(
       params.invoiceRemarks ?? null,
       params.invoiceIssuanceIntentId ?? null,
       params.replacedFromInvoiceId ?? null,
+      params.recordedSaleDate ?? null,
+      params.saleDateEntryMode ?? "LEGACY_INFERRED",
+      params.lateEntryReasonCode ?? null,
+      params.lateEntryReasonNote ?? null,
     ]
   );
   return {

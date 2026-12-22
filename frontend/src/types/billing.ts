@@ -446,6 +446,15 @@ export interface PaymentIntentDto {
   cancellationReason: string | null;
   cashReconciliationDecision: CashReconciliationDecision | null;
   supersededByIntentId: string | null;
+  paymentMethod?: "CASH" | "BANK_DEPOSIT" | "BANK_TRANSFER";
+  externalReference?: string | null;
+  bankVerificationStatus?: "PENDING_BANK_VERIFICATION" | "VERIFIED" | "REJECTED" | null;
+  actualPaymentDate?: string | null;
+  paymentDateEntryMode?: "SAME_DAY" | "LATE_ENTRY";
+  lateEntryReasonCode?: string | null;
+  lateEntryReasonNote?: string | null;
+  designatedReceiverStatus?: string | null;
+  designatedReceiverUserId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -483,7 +492,7 @@ export interface CombinedCollectionReceiptDto {
   paymentIntentId: string;
   paidAt: string;
   allocationMode: AllocationMode;
-  paymentMethod: "CASH";
+  paymentMethod: "CASH" | "BANK_DEPOSIT" | "BANK_TRANSFER";
   customerId: number;
   customerName: string;
   customerPhone: string;
@@ -508,6 +517,14 @@ export interface PreviewPaymentIntentRequest {
 
 export interface CreatePaymentIntentRequest extends PreviewPaymentIntentRequest {
   clientIntentKey: string;
+  paymentMethod?: "CASH" | "BANK_DEPOSIT" | "BANK_TRANSFER";
+  externalReference?: string | null;
+  paymentDateEntryMode?: "SAME_DAY" | "LATE_ENTRY";
+  actualPaymentDate?: string | null;
+  lateEntryReasonCode?: string | null;
+  lateEntryReasonNote?: string | null;
+  designatedReceiverStatus?: string;
+  designatedReceiverUserId?: string | null;
 }
 
 export interface UpdatePaymentIntentRequest {
@@ -519,6 +536,14 @@ export interface UpdatePaymentIntentRequest {
   singleInvoiceId?: number;
   confirmReady?: boolean;
   acknowledgeConcurrentReadyIntent?: boolean;
+  paymentMethod?: "CASH" | "BANK_DEPOSIT" | "BANK_TRANSFER";
+  externalReference?: string | null;
+  paymentDateEntryMode?: "SAME_DAY" | "LATE_ENTRY";
+  actualPaymentDate?: string | null;
+  lateEntryReasonCode?: string | null;
+  lateEntryReasonNote?: string | null;
+  designatedReceiverStatus?: string;
+  designatedReceiverUserId?: string | null;
 }
 
 export interface SubmitPaymentIntentRequest {
@@ -581,6 +606,18 @@ export interface InvoiceIssuanceIntentDto {
   cancellationReason: string | null;
   cashReconciliationDecision: CashReconciliationDecision | null;
   replacesInvoiceId?: number | null;
+  saleDateEntryMode?: "SAME_DAY" | "LATE_ENTRY";
+  actualSaleDate?: string | null;
+  saleLateEntryReasonCode?: string | null;
+  saleLateEntryReasonNote?: string | null;
+  initialPaymentDateEntryMode?: "SAME_DAY" | "LATE_ENTRY";
+  initialPaymentDate?: string | null;
+  initialPaymentMethod?: "CASH" | "BANK_DEPOSIT" | "BANK_TRANSFER";
+  initialPaymentReference?: string | null;
+  initialPaymentLateReasonCode?: string | null;
+  initialPaymentLateReasonNote?: string | null;
+  designatedReceiverStatus?: string | null;
+  designatedReceiverUserId?: string | null;
   createdAt: string;
   updatedAt: string;
 }

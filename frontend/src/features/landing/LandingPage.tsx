@@ -3,6 +3,12 @@ import { ApiError } from "../../api/client.ts";
 import { Icon } from "../../components/ui/Icon.tsx";
 import { InstallAppButton } from "../../components/ui/InstallAppButton.tsx";
 import { useAuth } from "../../context/AuthContext.tsx";
+import {
+  ChristmasGreetingBadge,
+  ChristmasLightsBar,
+  ChristmasLogoBadge,
+  ChristmasModeToggle,
+} from "../seasonal/ChristmasEffects.tsx";
 import type { UserRole } from "../../types/auth.ts";
 
 interface MaterialCardItem {
@@ -231,16 +237,19 @@ export function LandingPage() {
     <div className="min-h-screen overflow-x-hidden bg-[#f4f7fb] text-[#092547]">
       {/* 1. Sticky Industrial Navigation Header */}
       <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/90 shadow-xs backdrop-blur-md">
+        <ChristmasLightsBar />
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
           <a
             href="#home"
             className="flex min-w-0 items-center gap-3 focus:outline-none"
           >
-            <img
-              src="/icon-192.png"
-              alt="NPR Metal Crusher"
-              className="h-11 w-11 shrink-0 rounded-xl border border-slate-200 object-cover shadow-sm"
-            />
+            <ChristmasLogoBadge>
+              <img
+                src="/icon-192.png"
+                alt="NPR Metal Crusher"
+                className="h-11 w-11 shrink-0 rounded-xl border border-slate-200 object-cover shadow-sm"
+              />
+            </ChristmasLogoBadge>
             <div className="min-w-0">
               <p className="truncate text-base font-black tracking-tight text-[#092547] sm:text-xl">
                 NPR <span className="text-[#f58220]">METAL</span> CRUSHER
@@ -269,6 +278,7 @@ export function LandingPage() {
 
           {/* Header Actions & Mobile Menu Toggle */}
           <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+            <ChristmasModeToggle compact />
             <div className="hidden sm:block">
               <InstallAppButton variant="landing" />
             </div>
@@ -402,6 +412,7 @@ export function LandingPage() {
           <div className="grid grid-cols-1 items-start gap-10 lg:grid-cols-12 lg:gap-10">
             {/* Left 7 Columns: Industrial Hero Branding & Dual Portal Entry Cards */}
             <div className="lg:col-span-7">
+              <ChristmasGreetingBadge variant="hero" />
               <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-orange-400/35 bg-orange-500/15 px-3.5 py-1 text-xs font-bold tracking-wide text-orange-200 backdrop-blur-xs">
                 <span className="h-2 w-2 animate-pulse rounded-full bg-[#f58220]" />
                 <span>CONSTRUCTION AGGREGATES &amp; WORKSHOP OPERATIONS</span>

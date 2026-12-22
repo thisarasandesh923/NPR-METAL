@@ -2,6 +2,11 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import type { SecurityConfig } from "../../config/securityConfig.js";
 import { UnauthorizedError, ValidationError } from "../../errors/appError.js";
+import {
+  isStage17BusinessDatesEnabled,
+  isStage17NonCashEnabled,
+} from "../../utils/business-date.js";
+import { colomboTodayIso } from "../reports/reporting-period.js";
 import type { AuthService } from "./auth.service.js";
 import {
   SESSION_COOKIE_NAME,
@@ -64,6 +69,11 @@ export class AuthController {
       success: true,
       data: {
         user: result.user,
+        features: {
+          stage17BusinessDatesEnabled: isStage17BusinessDatesEnabled(),
+          stage17NonCashEnabled: isStage17NonCashEnabled(),
+          colomboToday: colomboTodayIso(),
+        },
       },
     });
   };
@@ -97,6 +107,11 @@ export class AuthController {
       success: true,
       data: {
         user: req.auth.user,
+        features: {
+          stage17BusinessDatesEnabled: isStage17BusinessDatesEnabled(),
+          stage17NonCashEnabled: isStage17NonCashEnabled(),
+          colomboToday: colomboTodayIso(),
+        },
       },
     });
   };

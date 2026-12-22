@@ -10,11 +10,20 @@ import {
   updatePaymentIntent,
 } from "../../../api/billing.ts";
 import { ApiError } from "../../../api/client.ts";
+import { BusinessDateSelector } from "../../../components/ui/BusinessDateSelector.tsx";
 import { Icon } from "../../../components/ui/Icon.tsx";
 import { useAuth } from "../../../context/AuthContext.tsx";
 import { useLanguage } from "../../../i18n/LanguageContext.tsx";
 import type { InvoiceDetail } from "../../../types/billing.ts";
 import { formatLkr } from "../../../utils/formatters.ts";
+import {
+  STAGE17_PAYMENT_METHODS,
+  validateBusinessDateClient,
+  type CashCustodyStatus,
+  type DateEntryMode,
+  type LateEntryReasonCode,
+  type Stage17PaymentMethod,
+} from "../../../utils/stage17.ts";
 import {
   clearPendingPayment,
   loadPendingPayment,
@@ -72,7 +81,8 @@ export function RecordPaymentModal({
   onRefreshInvoice,
 }: RecordPaymentModalProps) {
   const { t } = useLanguage();
-  const { user } = useAuth();
+  const { user, features } = useAuth();
+  const isOwner = user?.role === "OWNER";
   const recoveryUserId = user?.id ?? "local-user";
 
   const [pendingRecovery, setPendingRecovery] = useState(() =>
@@ -88,6 +98,17 @@ export function RecordPaymentModal({
   );
 
   const [notes, setNotes] = useState(() => pendingRecovery?.notes ?? "");
+
+  // Stage 17C: Business dates, non-cash bank verification & historical cash custody
+  const [paymentMethod, setPaymentMethod] = useState<Stage17PaymentMethod>("CASH");
+  const [externalReference, setExternalReference] = useState("");
+  const [paymentDateEntryMode, setPaymentDateEntryMode] = useState<DateEntryMode>("SAME_DAY");
+  const [actualPaymentDate, setActualPaymentDate] = useState<string>(features.colomboToday);
+  const [lateEntryReasonCode, setLateEntryReasonCode] = useState<LateEntryReasonCode | "">("");
+  const [lateEntryReasonNote, setLateEntryReasonNote] = useState("");
+  const [designatedReceiverStatus, setDesignatedReceiverStatus] =
+    useState<CashCustodyStatus>("ACTOR_SELF");
+  const [pendingBankSubmitted, setPendingBankSubmitted] = useState(false);
 
   const [idempotencyKey, setIdempotencyKey] = useState(
     () => pendingRecovery?.idempotencyKey ?? generateUuid()
@@ -228,22 +249,46 @@ export function RecordPaymentModal({
       return;
     }
 
-    // Validate the physical cash received.
-    if (
-      enteredCashCents === null ||
-      enteredCashCents > MAX_CASH_CENTS
-    ) {
+    const isCashPayment = !features.stage17NonCashEnabled || paymentMethod === "CASH";
+
+    // Validate the physical cash received for CASH payments, or reference for non-cash.
+    if (isCashPayment) {
+      if (
+        enteredCashCents === null ||
+        enteredCashCents > MAX_CASH_CENTS
+      ) {
+        setError(
+          "Enter a valid Cash Tendered amount in LKR (up to 2 decimals)."
+        );
+        return;
+      }
+
+      if (enteredCashCents < enteredPaymentCents) {
+        setError(
+          "Cash Tendered cannot be less than the Payment Amount."
+        );
+        return;
+      }
+    } else if (externalReference.trim().length < 3) {
       setError(
-        "Enter a valid Cash Tendered amount in LKR (up to 2 decimals)."
+        "Bank slip or transfer reference (at least 3 characters) is required for non-cash payments."
       );
       return;
     }
 
-    if (enteredCashCents < enteredPaymentCents) {
-      setError(
-        "Cash Tendered cannot be less than the Payment Amount."
-      );
-      return;
+    if (features.stage17BusinessDatesEnabled) {
+      const dateErr = validateBusinessDateClient({
+        dateEntryMode: paymentDateEntryMode,
+        businessDate: actualPaymentDate,
+        lateEntryReasonCode,
+        lateEntryReasonNote,
+        isOwner,
+        colomboToday: features.colomboToday,
+      });
+      if (dateErr) {
+        setError(dateErr);
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -271,8 +316,33 @@ export function RecordPaymentModal({
               customerId: invoice.customerId,
               allocationMode: "SINGLE",
               paymentAmount: trimmedAmount,
-              cashTendered: trimmedCash,
+              cashTendered: isCashPayment ? trimmedCash : null,
               singleInvoiceId: invoice.id,
+              ...(features.stage17NonCashEnabled
+                ? {
+                    paymentMethod,
+                    ...(paymentMethod !== "CASH"
+                      ? { externalReference: externalReference.trim() }
+                      : {}),
+                  }
+                : {}),
+              ...(features.stage17BusinessDatesEnabled
+                ? {
+                    paymentDateEntryMode,
+                    ...(paymentDateEntryMode === "LATE_ENTRY"
+                      ? {
+                          actualPaymentDate,
+                          lateEntryReasonCode,
+                          ...(lateEntryReasonNote.trim()
+                            ? { lateEntryReasonNote: lateEntryReasonNote.trim() }
+                            : {}),
+                        }
+                      : {}),
+                    ...(isCashPayment && paymentDateEntryMode === "LATE_ENTRY"
+                      ? { designatedReceiverStatus }
+                      : {}),
+                  }
+                : {}),
             })
           ).intent;
 
@@ -293,6 +363,13 @@ export function RecordPaymentModal({
 
       clearPendingPayment(recoveryUserId, invoice.id);
       setPendingRecovery(null);
+      if (result.pendingBankVerification || !result.receipt) {
+        setPendingBankSubmitted(true);
+        if (onRefreshInvoice) {
+          await onRefreshInvoice().catch(() => undefined);
+        }
+        return;
+      }
       const receiptNum =
         result.receipt.allocations[0]?.receiptNumber ??
         result.receipt.collectionNumber;
@@ -358,6 +435,10 @@ export function RecordPaymentModal({
           clearPendingPayment(recoveryUserId, invoice.id);
           setPendingRecovery(null);
           setIsUncertainNetwork(false);
+          if (submitted.pendingBankVerification || !submitted.receipt) {
+            setPendingBankSubmitted(true);
+            return;
+          }
           let updatedInvoice = invoice;
           try {
             updatedInvoice = await fetchInvoiceDetail(invoice.id);
@@ -388,6 +469,10 @@ export function RecordPaymentModal({
         clearPendingPayment(recoveryUserId, invoice.id);
         setPendingRecovery(null);
         setIsUncertainNetwork(false);
+        if (submitted.pendingBankVerification || !submitted.receipt) {
+          setPendingBankSubmitted(true);
+          return;
+        }
         let updatedInvoice = invoice;
         try {
           updatedInvoice = await fetchInvoiceDetail(invoice.id);
@@ -541,6 +626,37 @@ export function RecordPaymentModal({
           </div>
         )}
 
+        {pendingBankSubmitted ? (
+          <div className="mt-4 space-y-4">
+            <div
+              role="status"
+              className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+            >
+              <p className="font-extrabold">{t("pendingBankSubmittedTitle")}</p>
+              <p className="mt-1 text-xs">{t("pendingBankSubmittedBody")}</p>
+              <div className="mt-3 space-y-1 text-xs font-semibold">
+                <p>
+                  {t("paymentMethodLabel")}: {paymentMethod}
+                </p>
+                <p>
+                  {t("externalReferenceLabel")}: {externalReference.trim()}
+                </p>
+                <p>
+                  {t("paymentAmountLkr")}: {formatLkr(amount)}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-xl bg-[#092547] px-4 py-2 text-sm font-bold text-white hover:bg-[#124f8c]"
+              >
+                {t("close")}
+              </button>
+            </div>
+          </div>
+        ) : (
         <form
           onSubmit={handleSubmit}
           className="mt-4 space-y-4"
@@ -599,7 +715,124 @@ export function RecordPaymentModal({
             </p>
           </div>
 
-          {/* Cash Tendered Input */}
+          {features.stage17NonCashEnabled && (
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="single-payment-method"
+                  className="mb-1.5 block text-xs font-bold uppercase tracking-[0.06em] text-slate-600"
+                >
+                  {t("paymentMethodLabel")}
+                </label>
+                <select
+                  id="single-payment-method"
+                  disabled={submitting}
+                  value={paymentMethod}
+                  onChange={(e) =>
+                    setPaymentMethod(e.target.value as Stage17PaymentMethod)
+                  }
+                  className="form-control text-sm font-semibold"
+                >
+                  {STAGE17_PAYMENT_METHODS.map((m) => (
+                    <option key={m} value={m}>
+                      {m === "CASH"
+                        ? t("paymentMethodCash")
+                        : m === "BANK_DEPOSIT"
+                          ? t("paymentMethodBankDeposit")
+                          : t("paymentMethodBankTransfer")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {paymentMethod !== "CASH" && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="single-payment-reference"
+                      className="mb-1.5 block text-xs font-bold uppercase tracking-[0.06em] text-slate-600"
+                    >
+                      {t("externalReferenceLabel")} *
+                    </label>
+                    <input
+                      id="single-payment-reference"
+                      type="text"
+                      disabled={submitting}
+                      maxLength={120}
+                      value={externalReference}
+                      onChange={(e) => setExternalReference(e.target.value)}
+                      placeholder={t("externalReferencePlaceholder")}
+                      className="form-control text-sm font-semibold"
+                      required
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {t("externalReferenceRequiredHint")}
+                    </p>
+                  </div>
+                  {!isOwner && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
+                      <span className="mr-2 inline-block rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-extrabold uppercase text-amber-900">
+                        {t("pendingBankVerificationBadge")}
+                      </span>
+                      {t("pendingBankVerificationNotice")}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {features.stage17BusinessDatesEnabled && (
+            <div className="space-y-3">
+              <BusinessDateSelector
+                label={t("actualPaymentDateLabel")}
+                mode={paymentDateEntryMode}
+                onChangeMode={setPaymentDateEntryMode}
+                businessDate={actualPaymentDate}
+                onChangeBusinessDate={setActualPaymentDate}
+                reasonCode={lateEntryReasonCode}
+                onChangeReasonCode={setLateEntryReasonCode}
+                reasonNote={lateEntryReasonNote}
+                onChangeReasonNote={setLateEntryReasonNote}
+                colomboToday={features.colomboToday}
+                isOwner={isOwner}
+                disabled={submitting}
+              />
+
+              {(!features.stage17NonCashEnabled || paymentMethod === "CASH") &&
+                paymentDateEntryMode === "LATE_ENTRY" && (
+                  <label className="block rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <span className="form-label">{t("cashCustodyLabel")}</span>
+                    <select
+                      name="singleCashCustodyStatus"
+                      disabled={submitting}
+                      value={designatedReceiverStatus}
+                      onChange={(e) =>
+                        setDesignatedReceiverStatus(
+                          e.target.value as CashCustodyStatus
+                        )
+                      }
+                      className="form-control mt-1 text-sm font-semibold"
+                    >
+                      <option value="ACTOR_SELF">{t("custodyActorSelf")}</option>
+                      <option value="PENDING_OWNER_CUSTODY_VERIFICATION">
+                        {t("custodyPendingOwnerVerification")}
+                      </option>
+                      <option value="UNKNOWN_HISTORICAL">
+                        {t("custodyUnknownHistorical")}
+                      </option>
+                    </select>
+                    <span className="mt-1 block text-[11px] text-slate-500">
+                      {t("historicalCashCustodyHint")}
+                    </span>
+                  </label>
+                )}
+            </div>
+          )}
+
+          {/* Cash Tendered Input (only for CASH) */}
+          {(!features.stage17NonCashEnabled || paymentMethod === "CASH") && (
+          <>
           <div>
             <label
               htmlFor="cash-tendered-input"
@@ -651,6 +884,8 @@ export function RecordPaymentModal({
               </strong>
             </div>
           </div>
+          </>
+          )}
 
           {/* Optional Notes */}
           <div>
@@ -699,6 +934,7 @@ export function RecordPaymentModal({
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

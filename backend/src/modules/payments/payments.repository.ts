@@ -95,6 +95,20 @@ export async function insertCashPayment(
     receivedByNameSnapshot: string;
     snapshotVersion?: number;
     collectionBatchId?: number | null;
+    paymentMethod?: "CASH" | "BANK_DEPOSIT" | "BANK_TRANSFER";
+    externalReference?: string | null;
+    recordedPaymentDate?: string | null;
+    paymentDateEntryMode?: "LEGACY_INFERRED" | "SAME_DAY" | "LATE_ENTRY";
+    actualReceiverStatus?:
+      | "LEGACY_UNVERIFIED"
+      | "RECORDED_USER"
+      | "DESIGNATED_USER"
+      | "BANK_ACCOUNT"
+      | "PENDING_OWNER_CUSTODY_VERIFICATION"
+      | "UNKNOWN_HISTORICAL";
+    actualReceiverUserId?: string | null;
+    lateEntryReasonCode?: string | null;
+    lateEntryReasonNote?: string | null;
   }
 ): Promise<CreatedPaymentRow> {
   const res = await client.query<CreatedPaymentRow>(
@@ -103,6 +117,14 @@ export async function insertCashPayment(
        cashier_user_id,
        amount,
        payment_method,
+       settlement_status,
+       external_reference,
+       recorded_payment_date,
+       payment_date_entry_mode,
+       actual_receiver_status,
+       actual_receiver_user_id,
+       late_entry_reason_code,
+       late_entry_reason_note,
        idempotency_key,
        notes,
        cash_tendered,
@@ -113,12 +135,20 @@ export async function insertCashPayment(
        received_by_name_snapshot,
        snapshot_version,
        collection_batch_id
-     ) VALUES ($1, $2, $3, 'CASH', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     ) VALUES ($1, $2, $3, $4, 'VERIFIED', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
      RETURNING id, receipt_number, created_at`,
     [
       params.invoiceId,
       params.cashierUserId,
       params.amount,
+      params.paymentMethod ?? "CASH",
+      params.externalReference ?? null,
+      params.recordedPaymentDate ?? null,
+      params.paymentDateEntryMode ?? "LEGACY_INFERRED",
+      params.actualReceiverStatus ?? "LEGACY_UNVERIFIED",
+      params.actualReceiverUserId ?? null,
+      params.lateEntryReasonCode ?? null,
+      params.lateEntryReasonNote ?? null,
       params.idempotencyKey,
       params.notes,
       params.cashTendered ?? null,

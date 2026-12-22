@@ -1,5 +1,11 @@
 import type { UserRole } from "../auth/auth.types.js";
 import type {
+  DateEntryMode,
+  DesignatedReceiverStatus,
+  LateEntryReasonCode,
+  Stage17PaymentMethod,
+} from "../../utils/business-date.js";
+import type {
   InvoiceDetailDto,
   VehicleCategory,
 } from "./invoices.types.js";
@@ -44,6 +50,19 @@ export interface InvoiceIssuancePreviewResult {
   initialChangeReturned: string | null;
   initialPaymentNotes: string | null;
   canonicalRequestHash: string;
+  intentHashVersion?: 1 | 2;
+  actualSaleDate?: string | null;
+  saleDateEntryMode?: DateEntryMode;
+  saleLateEntryReasonCode?: LateEntryReasonCode | null;
+  saleLateEntryReasonNote?: string | null;
+  initialPaymentDate?: string | null;
+  initialPaymentDateEntryMode?: DateEntryMode;
+  initialPaymentMethod?: Stage17PaymentMethod;
+  initialPaymentReference?: string | null;
+  initialPaymentLateReasonCode?: LateEntryReasonCode | null;
+  initialPaymentLateReasonNote?: string | null;
+  designatedReceiverStatus?: DesignatedReceiverStatus;
+  designatedReceiverUserId?: string | null;
 }
 
 export interface InvoiceIssuanceIntentRow {
@@ -74,6 +93,19 @@ export interface InvoiceIssuanceIntentRow {
   cancellation_reason: string | null;
   cash_reconciliation_decision: CashReconciliationDecision | null;
   replaces_invoice_id: string | number | null;
+  intent_hash_version: number;
+  actual_sale_date: string | null;
+  sale_date_entry_mode: DateEntryMode;
+  sale_late_entry_reason_code: LateEntryReasonCode | null;
+  sale_late_entry_reason_note: string | null;
+  initial_payment_date: string | null;
+  initial_payment_date_entry_mode: DateEntryMode;
+  initial_payment_method: Stage17PaymentMethod;
+  initial_payment_reference: string | null;
+  initial_payment_late_reason_code: LateEntryReasonCode | null;
+  initial_payment_late_reason_note: string | null;
+  designated_receiver_status: DesignatedReceiverStatus;
+  designated_receiver_user_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -108,6 +140,19 @@ export interface InvoiceIssuanceIntentDto {
   cancellationReason: string | null;
   cashReconciliationDecision: CashReconciliationDecision | null;
   replacesInvoiceId: number | null;
+  intentHashVersion: 1 | 2;
+  actualSaleDate: string | null;
+  saleDateEntryMode: DateEntryMode;
+  saleLateEntryReasonCode: LateEntryReasonCode | null;
+  saleLateEntryReasonNote: string | null;
+  initialPaymentDate: string | null;
+  initialPaymentDateEntryMode: DateEntryMode;
+  initialPaymentMethod: Stage17PaymentMethod;
+  initialPaymentReference: string | null;
+  initialPaymentLateReasonCode: LateEntryReasonCode | null;
+  initialPaymentLateReasonNote: string | null;
+  designatedReceiverStatus: DesignatedReceiverStatus;
+  designatedReceiverUserId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -136,6 +181,18 @@ export interface PreviewInvoiceIntentInput {
   initialPaymentNotes?: string | null;
   remarks?: string | null;
   replacesInvoiceId?: number | null;
+  saleDateEntryMode?: DateEntryMode;
+  actualSaleDate?: string | null;
+  saleLateEntryReasonCode?: string | null;
+  saleLateEntryReasonNote?: string | null;
+  initialPaymentDateEntryMode?: DateEntryMode;
+  initialPaymentDate?: string | null;
+  initialPaymentMethod?: Stage17PaymentMethod | string;
+  initialPaymentReference?: string | null;
+  initialPaymentLateReasonCode?: string | null;
+  initialPaymentLateReasonNote?: string | null;
+  designatedReceiverStatus?: DesignatedReceiverStatus | string;
+  designatedReceiverUserId?: string | null;
 }
 
 export interface CreateInvoiceIntentInput extends PreviewInvoiceIntentInput {
@@ -160,6 +217,18 @@ export interface UpdateInvoiceIntentInput {
   initialPaymentNotes?: string | null;
   remarks?: string | null;
   confirmReady?: boolean;
+  saleDateEntryMode?: DateEntryMode;
+  actualSaleDate?: string | null;
+  saleLateEntryReasonCode?: string | null;
+  saleLateEntryReasonNote?: string | null;
+  initialPaymentDateEntryMode?: DateEntryMode;
+  initialPaymentDate?: string | null;
+  initialPaymentMethod?: Stage17PaymentMethod | string;
+  initialPaymentReference?: string | null;
+  initialPaymentLateReasonCode?: string | null;
+  initialPaymentLateReasonNote?: string | null;
+  designatedReceiverStatus?: DesignatedReceiverStatus | string;
+  designatedReceiverUserId?: string | null;
 }
 
 export interface SubmitInvoiceIntentInput {
@@ -177,4 +246,5 @@ export interface SubmitInvoiceIntentResult {
   replayed: boolean;
   intent: InvoiceIssuanceIntentDto;
   invoice: InvoiceDetailDto;
+  pendingBankIntentId?: string | null;
 }

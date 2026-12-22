@@ -28,6 +28,11 @@ import { MaterialsService } from "./modules/materials/materials.service.js";
 import { createPaymentsRouter } from "./modules/payments/payments.routes.js";
 import { PaymentsService } from "./modules/payments/payments.service.js";
 import { createPaymentIntentsRouters } from "./modules/payment-intents/payment-intents.routes.js";
+import { createBankVerificationsRouter } from "./modules/payment-intents/bank-verifications.routes.js";
+import { createHistoricalRecoveryRouter } from "./modules/historical-recovery/historical-recovery.routes.js";
+import { HistoricalRecoveryService } from "./modules/historical-recovery/historical-recovery.service.js";
+import { createCashAccountabilityRouter } from "./modules/cash-accountability/cash-accountability.routes.js";
+import { CashAccountabilityService } from "./modules/cash-accountability/cash-accountability.service.js";
 import { PaymentIntentsService } from "./modules/payment-intents/payment-intents.service.js";
 import { createPayrollRouters } from "./modules/payroll/payroll.routes.js";
 import { PayrollService } from "./modules/payroll/payroll.service.js";
@@ -104,13 +109,30 @@ export function createApp(deps: AppDependencies): Express {
     "/api/payments",
     createPaymentsRouter(new PaymentsService(deps.pool), requireAuth)
   );
+  const paymentIntentsService = new PaymentIntentsService(deps.pool);
   const { paymentIntentsRouter, collectionsRouter } =
-    createPaymentIntentsRouters(
-      new PaymentIntentsService(deps.pool),
-      requireAuth
-    );
+    createPaymentIntentsRouters(paymentIntentsService, requireAuth);
   app.use("/api/payment-intents", paymentIntentsRouter);
   app.use("/api/collections", collectionsRouter);
+  app.use(
+    "/api/owner/bank-verifications",
+    createBankVerificationsRouter(paymentIntentsService, requireAuth)
+  );
+  const historicalRecoveryService = new HistoricalRecoveryService(deps.pool);
+  app.use(
+    "/api/owner/historical-recovery",
+    createHistoricalRecoveryRouter(
+      historicalRecoveryService,
+      requireAuth
+    )
+  );
+  app.use(
+    "/api/owner/cash-accountability",
+    createCashAccountabilityRouter(
+      new CashAccountabilityService(deps.pool, historicalRecoveryService),
+      requireAuth
+    )
+  );
   app.use(
     "/api/reports",
     createReportsRouter(new ReportsService(deps.pool), requireAuth)

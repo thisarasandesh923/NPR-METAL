@@ -46,6 +46,13 @@ import {
   formatCentsAsDecimalStr,
   parseExactDecimalScaled,
 } from "../../utils/invoiceCalculator.ts";
+import { BusinessDateSelector } from "../../components/ui/BusinessDateSelector.tsx";
+import {
+  isValidStrictIsoDate,
+  validateBusinessDateClient,
+  type DateEntryMode,
+  type LateEntryReasonCode,
+} from "../../utils/stage17.ts";
 import { colomboTodayIsoDate } from "../operations/spreadsheetUtils.ts";
 
 type PayrollTab = "periods" | "advances" | "expenses" | "payments";
@@ -53,7 +60,7 @@ type PayrollTab = "periods" | "advances" | "expenses" | "payments";
 const PAYROLL_MANAGED_CATEGORY_SET = new Set(["SALARY_PAYMENTS", "SALARY_ADVANCES"]);
 
 export function PayrollPage() {
-  const { user } = useAuth();
+  const { user, features } = useAuth();
   const { t } = useLanguage();
   const isOwner = user?.role === "OWNER";
 
@@ -85,6 +92,12 @@ export function PayrollPage() {
 
   // Expense form & filters
   const [expDate, setExpDate] = useState(today);
+  const [expDateEntryMode, setExpDateEntryMode] = useState<DateEntryMode>("SAME_DAY");
+  const [expOccurrenceDate, setExpOccurrenceDate] = useState(features.colomboToday);
+  const [expActualPaidDate, setExpActualPaidDate] = useState(features.colomboToday);
+  const [expPaidFromCustody, setExpPaidFromCustody] = useState<"CASHIER_DRAWER" | "OWNER_SAFE">("CASHIER_DRAWER");
+  const [expLateReasonCode, setExpLateReasonCode] = useState<LateEntryReasonCode | "">("");
+  const [expLateReasonNote, setExpLateReasonNote] = useState("");
   const [expCategory, setExpCategory] = useState("FUEL");
   const [expDesc, setExpDesc] = useState("");
   const [expAmount, setExpAmount] = useState("");
@@ -803,11 +816,51 @@ export function PayrollPage() {
       return;
     }
 
+    if (features.stage17BusinessDatesEnabled) {
+      if (!isValidStrictIsoDate(expOccurrenceDate) || expOccurrenceDate > features.colomboToday) {
+        setError("Expense occurrence date must be a valid date on or before today.");
+        return;
+      }
+      const paidDateErr = validateBusinessDateClient({
+        dateEntryMode: expDateEntryMode,
+        businessDate: expActualPaidDate,
+        lateEntryReasonCode: expLateReasonCode,
+        lateEntryReasonNote: expLateReasonNote,
+        isOwner,
+        colomboToday: features.colomboToday,
+        minAllowedDate: expOccurrenceDate,
+      });
+      if (paidDateErr) {
+        setError(paidDateErr);
+        return;
+      }
+    }
+
     expSubmitInFlightRef.current = true;
     setExpSubmitting(true);
     try {
       const rec = await recordOperationalExpense({
-        expenseDate: expDate,
+        ...(features.stage17BusinessDatesEnabled
+          ? {
+              dateEntryMode: expDateEntryMode,
+              expenseOccurrenceDate: expOccurrenceDate,
+              actualPaidDate:
+                expDateEntryMode === "SAME_DAY"
+                  ? features.colomboToday
+                  : expActualPaidDate,
+              paidFromCustody: isOwner ? expPaidFromCustody : "CASHIER_DRAWER",
+              ...(expDateEntryMode === "LATE_ENTRY"
+                ? {
+                    lateEntryReasonCode: expLateReasonCode,
+                    ...(expLateReasonNote.trim()
+                      ? { lateEntryReasonNote: expLateReasonNote.trim() }
+                      : {}),
+                  }
+                : {}),
+            }
+          : {
+              expenseDate: expDate,
+            }),
         category: expCategory,
         description: trimmedDesc,
         amount: trimmedAmt,
@@ -815,6 +868,11 @@ export function PayrollPage() {
       });
       setExpDesc("");
       setExpAmount("");
+      setExpDateEntryMode("SAME_DAY");
+      setExpOccurrenceDate(features.colomboToday);
+      setExpActualPaidDate(features.colomboToday);
+      setExpLateReasonCode("");
+      setExpLateReasonNote("");
       setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
       setNotice(`Operational expense ${rec.expenseNumber} recorded cleanly.`);
       await loadAll();
@@ -1506,21 +1564,69 @@ export function PayrollPage() {
             onSubmit={handleRecordExpense}
             className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-2 lg:grid-cols-5"
           >
-            <div>
-              <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Date
-              </label>
-              <input
-                type="date"
-                required
-                value={expDate}
-                onChange={(e) => {
-                  setExpDate(e.target.value);
-                  setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
-                }}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
-              />
-            </div>
+            {features.stage17BusinessDatesEnabled ? (
+              <>
+                <div>
+                  <label
+                    htmlFor="expense-occurrence-date"
+                    className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500"
+                  >
+                    {t("expenseOccurrenceDateLabel")}
+                  </label>
+                  <input
+                    id="expense-occurrence-date"
+                    type="date"
+                    required
+                    max={features.colomboToday}
+                    value={expOccurrenceDate}
+                    onChange={(e) => {
+                      setExpOccurrenceDate(e.target.value);
+                      setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                    }}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                  />
+                </div>
+                {isOwner && (
+                  <div>
+                    <label
+                      htmlFor="expense-paid-custody"
+                      className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500"
+                    >
+                      {t("expensePaidFromCustodyLabel")}
+                    </label>
+                    <select
+                      id="expense-paid-custody"
+                      value={expPaidFromCustody}
+                      onChange={(e) =>
+                        setExpPaidFromCustody(
+                          e.target.value as "CASHIER_DRAWER" | "OWNER_SAFE"
+                        )
+                      }
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold"
+                    >
+                      <option value="CASHIER_DRAWER">{t("custodyCashierDrawer")}</option>
+                      <option value="OWNER_SAFE">{t("custodyOwnerSafe")}</option>
+                    </select>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div>
+                <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Date
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={expDate}
+                  onChange={(e) => {
+                    setExpDate(e.target.value);
+                    setExpIdempotencyKey(`EXP-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+                  }}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+            )}
             <div>
               <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 Category
@@ -1593,6 +1699,25 @@ export function PayrollPage() {
                 {expSubmitting ? t("recordingExpenseBtn") : "Record Expense"}
               </button>
             </div>
+            {features.stage17BusinessDatesEnabled && (
+              <div className="sm:col-span-2 lg:col-span-5">
+                <BusinessDateSelector
+                  label={t("expenseActualPaidDateLabel")}
+                  mode={expDateEntryMode}
+                  onChangeMode={setExpDateEntryMode}
+                  businessDate={expActualPaidDate}
+                  onChangeBusinessDate={setExpActualPaidDate}
+                  reasonCode={expLateReasonCode}
+                  onChangeReasonCode={setExpLateReasonCode}
+                  reasonNote={expLateReasonNote}
+                  onChangeReasonNote={setExpLateReasonNote}
+                  colomboToday={features.colomboToday}
+                  isOwner={isOwner}
+                  disabled={expSubmitting}
+                  minAllowedDate={expOccurrenceDate}
+                />
+              </div>
+            )}
           </form>
 
           {PAYROLL_MANAGED_CATEGORY_SET.has(expCategory) && (

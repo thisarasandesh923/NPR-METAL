@@ -32,6 +32,27 @@ export function createReportsRouter(
   );
 
   router.get(
+    "/financial/stage17",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.stage17Financial
+  );
+
+  router.get(
+    "/financial/lifetime-summary",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.stage17LifetimeSummary
+  );
+
+  router.get(
+    "/financial/stage17/drill-down/:topic",
+    requireAuth,
+    requireRole("OWNER"),
+    controller.stage17DrillDown
+  );
+
+  router.get(
     "/financial/drill-down/sales",
     requireAuth,
     requireRole("OWNER"),

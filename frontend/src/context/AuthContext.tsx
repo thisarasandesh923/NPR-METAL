@@ -9,17 +9,19 @@ import {
   type ReactNode,
 } from "react";
 import {
-  getCurrentSessionRequest,
-  loginRequest,
+  getCurrentSessionWithFeaturesRequest,
+  getDefaultStage17Features,
+  loginWithSessionRequest,
   logoutRequest,
   type LoginCredentials,
 } from "../api/auth.ts";
 import { ApiError, setUnauthorizedHandler } from "../api/client.ts";
 import { clearSavedNavigation } from "../features/auth/authNavigation.ts";
-import type { AuthStatus, AuthUser } from "../types/auth.ts";
+import type { AuthStatus, AuthUser, Stage17FeatureFlags } from "../types/auth.ts";
 
 export interface AuthContextValue {
   user: AuthUser | null;
+  features: Stage17FeatureFlags;
   status: AuthStatus;
   sessionNotice: string | null;
   logoutError: string | null;
@@ -37,6 +39,9 @@ const FOCUS_REVALIDATE_THROTTLE_MS = 30_000;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [features, setFeatures] = useState<Stage17FeatureFlags>(() =>
+    getDefaultStage17Features()
+  );
   const [status, setStatus] = useState<AuthStatus>("loading");
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -50,6 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     authVersionRef.current += 1;
     clearSavedNavigation();
     setUser(null);
+    setFeatures(getDefaultStage17Features());
     setStatus("unauthenticated");
     setLogoutError(null);
     setSessionNotice(
@@ -72,19 +78,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     void (async () => {
       try {
-        const currentUser = await getCurrentSessionRequest(controller.signal);
+        const session = await getCurrentSessionWithFeaturesRequest(controller.signal);
         if (!mountedRef.current || controller.signal.aborted) {
           return;
         }
         if (authVersionRef.current !== versionAtStart) {
           return;
         }
-        if (currentUser) {
-          setUser(currentUser);
+        if (session) {
+          setUser(session.user);
+          setFeatures(session.features);
           setStatus("authenticated");
           lastFocusCheckRef.current = Date.now();
         } else {
           setUser(null);
+          setFeatures(getDefaultStage17Features());
           setStatus("unauthenticated");
         }
       } catch (err) {
@@ -110,17 +118,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshSession = useCallback(async (): Promise<AuthUser | null> => {
     const versionAtStart = authVersionRef.current;
     try {
-      const currentUser = await getCurrentSessionRequest();
+      const session = await getCurrentSessionWithFeaturesRequest();
       if (!mountedRef.current || authVersionRef.current !== versionAtStart) {
         return null;
       }
-      if (!currentUser) {
+      if (!session) {
         handleUnauthorizedExpiry();
         return null;
       }
-      setUser(currentUser);
+      setUser(session.user);
+      setFeatures(session.features);
       setStatus("authenticated");
-      return currentUser;
+      return session.user;
     } catch {
       return null;
     }
@@ -147,17 +156,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshSession, status]);
 
   const login = useCallback(async (credentials: LoginCredentials): Promise<AuthUser> => {
-    const authenticatedUser = await loginRequest(credentials);
+    const session = await loginWithSessionRequest(credentials);
     authVersionRef.current += 1;
     lastFocusCheckRef.current = Date.now();
     clearSavedNavigation();
     if (mountedRef.current) {
-      setUser(authenticatedUser);
+      setUser(session.user);
+      setFeatures(session.features);
       setStatus("authenticated");
       setSessionNotice(null);
       setLogoutError(null);
     }
-    return authenticatedUser;
+    return session.user;
   }, []);
 
   const logout = useCallback(async (): Promise<void> => {
@@ -172,6 +182,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       authVersionRef.current += 1;
       if (mountedRef.current) {
         setUser(null);
+        setFeatures(getDefaultStage17Features());
         setStatus("unauthenticated");
         setSessionNotice(null);
       }
@@ -202,6 +213,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
+      features,
       status,
       sessionNotice,
       logoutError,
@@ -215,6 +227,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       clearLogoutError,
       clearSessionNotice,
+      features,
       isLoggingOut,
       login,
       logout,

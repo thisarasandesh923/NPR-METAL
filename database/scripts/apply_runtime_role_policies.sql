@@ -802,4 +802,191 @@ BEGIN
 END
 $$;
 
+-- =============================================================================
+-- 12. Conditional Grants & RLS Policies for Migration 030 Objects (Stage 17B.1)
+-- =============================================================================
+DO $$
+DECLARE
+    v_role TEXT;
+BEGIN
+    FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated']
+    LOOP
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+            IF to_regclass('public.financial_attribution_batches') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON TABLE public.financial_attribution_batches FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON TABLE public.financial_event_attributions FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON SEQUENCE public.financial_attribution_batch_seq FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON SEQUENCE public.financial_attribution_batches_id_seq FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON SEQUENCE public.financial_event_attributions_id_seq FROM %I', v_role);
+            END IF;
+        END IF;
+    END LOOP;
+
+    FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated', 'npr_app_user']
+    LOOP
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+            IF to_regprocedure('public.enforce_financial_attribution_batch_insert()') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON FUNCTION public.enforce_financial_attribution_batch_insert() FROM %I', v_role);
+            END IF;
+            IF to_regprocedure('public.enforce_financial_event_attribution_insert()') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON FUNCTION public.enforce_financial_event_attribution_insert() FROM %I', v_role);
+            END IF;
+        END IF;
+    END LOOP;
+
+    IF to_regclass('public.financial_attribution_batches') IS NOT NULL
+       AND to_regclass('public.financial_event_attributions') IS NOT NULL THEN
+        GRANT USAGE, SELECT ON SEQUENCE
+            public.financial_attribution_batch_seq,
+            public.financial_attribution_batches_id_seq,
+            public.financial_event_attributions_id_seq
+        TO npr_app_user;
+
+        GRANT SELECT, INSERT ON TABLE
+            public.financial_attribution_batches,
+            public.financial_event_attributions
+        TO npr_app_user;
+
+        DROP POLICY IF EXISTS app_fin_attr_batches_select ON public.financial_attribution_batches;
+        DROP POLICY IF EXISTS app_fin_attr_batches_insert ON public.financial_attribution_batches;
+        CREATE POLICY app_fin_attr_batches_select
+            ON public.financial_attribution_batches
+            FOR SELECT TO npr_app_user
+            USING (true);
+        CREATE POLICY app_fin_attr_batches_insert
+            ON public.financial_attribution_batches
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                NULLIF(current_setting('app.current_user_id', true), '') IS NOT NULL
+                AND current_setting('app.current_user_role', true) = 'OWNER'
+                AND authorized_by_owner_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+                AND EXISTS (
+                    SELECT 1 FROM public.users u
+                    WHERE u.id = authorized_by_owner_id
+                      AND u.role = 'OWNER'
+                      AND u.is_active = true
+                )
+            );
+
+        DROP POLICY IF EXISTS app_fin_event_attr_select ON public.financial_event_attributions;
+        DROP POLICY IF EXISTS app_fin_event_attr_insert ON public.financial_event_attributions;
+        CREATE POLICY app_fin_event_attr_select
+            ON public.financial_event_attributions
+            FOR SELECT TO npr_app_user
+            USING (true);
+        CREATE POLICY app_fin_event_attr_insert
+            ON public.financial_event_attributions
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                NULLIF(current_setting('app.current_user_id', true), '') IS NOT NULL
+                AND current_setting('app.current_user_role', true) = 'OWNER'
+                AND authorized_by_owner_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+                AND EXISTS (
+                    SELECT 1 FROM public.users u
+                    WHERE u.id = authorized_by_owner_id
+                      AND u.role = 'OWNER'
+                      AND u.is_active = true
+                )
+            );
+    END IF;
+END
+$$;
+
+-- =============================================================================
+-- 13. Conditional Grants & RLS Policies for Migration 031 Objects (Stage 17E)
+-- =============================================================================
+DO $$
+DECLARE
+    v_role TEXT;
+BEGIN
+    FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated']
+    LOOP
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+            IF to_regclass('public.cash_custody_movements') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON TABLE public.cash_custody_movements FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON TABLE public.cash_reconciliation_records FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON SEQUENCE public.cash_custody_movement_seq FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON SEQUENCE public.cash_custody_movements_id_seq FROM %I', v_role);
+                EXECUTE format('REVOKE ALL ON SEQUENCE public.cash_reconciliation_records_id_seq FROM %I', v_role);
+            END IF;
+        END IF;
+    END LOOP;
+
+    FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated', 'npr_app_user']
+    LOOP
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+            IF to_regprocedure('public.enforce_cash_custody_movement_insert()') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON FUNCTION public.enforce_cash_custody_movement_insert() FROM %I', v_role);
+            END IF;
+            IF to_regprocedure('public.enforce_cash_reconciliation_insert()') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON FUNCTION public.enforce_cash_reconciliation_insert() FROM %I', v_role);
+            END IF;
+            IF to_regprocedure('public.prevent_cash_accountability_mutation()') IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL ON FUNCTION public.prevent_cash_accountability_mutation() FROM %I', v_role);
+            END IF;
+        END IF;
+    END LOOP;
+
+    IF to_regclass('public.cash_custody_movements') IS NOT NULL
+       AND to_regclass('public.cash_reconciliation_records') IS NOT NULL THEN
+        IF to_regprocedure('public.format_cash_custody_movement_number(BIGINT)') IS NOT NULL THEN
+            GRANT EXECUTE ON FUNCTION public.format_cash_custody_movement_number(BIGINT) TO npr_app_user;
+        END IF;
+
+        GRANT USAGE, SELECT ON SEQUENCE
+            public.cash_custody_movement_seq,
+            public.cash_custody_movements_id_seq,
+            public.cash_reconciliation_records_id_seq
+        TO npr_app_user;
+
+        GRANT SELECT, INSERT ON TABLE
+            public.cash_custody_movements,
+            public.cash_reconciliation_records
+        TO npr_app_user;
+
+        DROP POLICY IF EXISTS app_cash_custody_movements_select ON public.cash_custody_movements;
+        DROP POLICY IF EXISTS app_cash_custody_movements_insert ON public.cash_custody_movements;
+        CREATE POLICY app_cash_custody_movements_select
+            ON public.cash_custody_movements
+            FOR SELECT TO npr_app_user
+            USING (true);
+        CREATE POLICY app_cash_custody_movements_insert
+            ON public.cash_custody_movements
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                NULLIF(current_setting('app.current_user_id', true), '') IS NOT NULL
+                AND current_setting('app.current_user_role', true) = 'OWNER'
+                AND recorded_by_user_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+                AND EXISTS (
+                    SELECT 1 FROM public.users u
+                    WHERE u.id = recorded_by_user_id
+                      AND u.role = 'OWNER'
+                      AND u.is_active = true
+                )
+            );
+
+        DROP POLICY IF EXISTS app_cash_reconciliation_select ON public.cash_reconciliation_records;
+        DROP POLICY IF EXISTS app_cash_reconciliation_insert ON public.cash_reconciliation_records;
+        CREATE POLICY app_cash_reconciliation_select
+            ON public.cash_reconciliation_records
+            FOR SELECT TO npr_app_user
+            USING (true);
+        CREATE POLICY app_cash_reconciliation_insert
+            ON public.cash_reconciliation_records
+            FOR INSERT TO npr_app_user
+            WITH CHECK (
+                NULLIF(current_setting('app.current_user_id', true), '') IS NOT NULL
+                AND current_setting('app.current_user_role', true) = 'OWNER'
+                AND recorded_by_owner_id = NULLIF(current_setting('app.current_user_id', true), '')::uuid
+                AND EXISTS (
+                    SELECT 1 FROM public.users u
+                    WHERE u.id = recorded_by_owner_id
+                      AND u.role = 'OWNER'
+                      AND u.is_active = true
+                )
+            );
+    END IF;
+END
+$$;
+
 COMMIT;

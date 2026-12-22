@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type {
+  DateFilterMode,
   ReportingPeriodFilterState,
   ReportingPreset,
 } from "../../../types/operations.ts";
@@ -58,6 +59,10 @@ export function formatPeriodLabel(
       return `This Week (Mon – Today) · Asia/Colombo`;
     case "this_month":
       return `This Month · Asia/Colombo`;
+    case "last_month":
+      return `Last Month · Asia/Colombo`;
+    case "this_year":
+      return `This Year · Asia/Colombo`;
     case "specific_date":
       return `Date: ${filter.date ?? "—"} · Asia/Colombo`;
     case "custom":
@@ -78,6 +83,8 @@ const PRESET_OPTIONS: Array<{ id: ReportingPreset; label: string }> = [
   { id: "yesterday", label: "Yesterday" },
   { id: "this_week", label: "This Week" },
   { id: "this_month", label: "This Month" },
+  { id: "last_month", label: "Last Month" },
+  { id: "this_year", label: "This Year" },
   { id: "specific_date", label: "Specific Date" },
   { id: "custom", label: "Custom Date Range" },
   { id: "all_time", label: "All Time" },
@@ -104,10 +111,11 @@ export function DateRangeFilterBar({
 
   function handlePresetClick(preset: ReportingPreset) {
     setValidationError(null);
+    const mode = value.dateFilterMode ?? "effective";
     if (preset === "specific_date") {
       const target = isValidStrictIsoDate(draftDate) && draftDate <= today ? draftDate : today;
       setDraftDate(target);
-      onChange({ preset: "specific_date", date: target, dailyPage: 1 });
+      onChange({ preset: "specific_date", date: target, dateFilterMode: mode, dailyPage: 1 });
       return;
     }
     if (preset === "custom") {
@@ -115,10 +123,14 @@ export function DateRangeFilterBar({
       const to = isValidStrictIsoDate(draftTo) && draftTo <= today && draftTo >= from ? draftTo : today;
       setDraftFrom(from);
       setDraftTo(to);
-      onChange({ preset: "custom", dateFrom: from, dateTo: to, dailyPage: 1 });
+      onChange({ preset: "custom", dateFrom: from, dateTo: to, dateFilterMode: mode, dailyPage: 1 });
       return;
     }
-    onChange({ preset, dailyPage: 1 });
+    onChange({ preset, dateFilterMode: mode, dailyPage: 1 });
+  }
+
+  function handleModeChange(mode: DateFilterMode) {
+    onChange({ ...value, dateFilterMode: mode, dailyPage: 1 });
   }
 
   function applySpecificDate() {
@@ -131,7 +143,7 @@ export function DateRangeFilterBar({
       return;
     }
     setValidationError(null);
-    onChange({ preset: "specific_date", date: draftDate, dailyPage: 1 });
+    onChange({ preset: "specific_date", date: draftDate, dateFilterMode: value.dateFilterMode ?? "effective", dailyPage: 1 });
   }
 
   function applyCustomRange() {
@@ -152,15 +164,49 @@ export function DateRangeFilterBar({
       preset: "custom",
       dateFrom: draftFrom,
       dateTo: draftTo,
+      dateFilterMode: value.dateFilterMode ?? "effective",
       dailyPage: 1,
     });
   }
+
+  const activeMode: DateFilterMode = value.dateFilterMode ?? "effective";
 
   return (
     <section
       aria-label="Reporting period filter"
       className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
     >
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
+          Date Attribution Basis
+        </span>
+        <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5" role="group" aria-label="Date filter basis">
+          <button
+            type="button"
+            aria-pressed={activeMode === "effective"}
+            onClick={() => handleModeChange("effective")}
+            className={`rounded-md px-3 py-1 text-xs font-bold transition ${
+              activeMode === "effective"
+                ? "bg-[#092547] text-white shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Actual Business Date
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeMode === "recorded"}
+            onClick={() => handleModeChange("recorded")}
+            className={`rounded-md px-3 py-1 text-xs font-bold transition ${
+              activeMode === "recorded"
+                ? "bg-[#092547] text-white shadow-sm"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            System Recorded Date
+          </button>
+        </div>
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Date presets">
           {PRESET_OPTIONS.map((opt) => {

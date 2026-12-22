@@ -21,6 +21,22 @@ const newCustomerSchema = z.object({
   notes: z.string().trim().max(500).nullable().optional(),
 });
 
+const dateEntryModeSchema = z.enum(["SAME_DAY", "LATE_ENTRY"]);
+const stage17FieldsShape = {
+  saleDateEntryMode: dateEntryModeSchema.optional(),
+  actualSaleDate: z.string().trim().max(20).nullable().optional(),
+  saleLateEntryReasonCode: z.string().trim().max(40).nullable().optional(),
+  saleLateEntryReasonNote: z.string().trim().max(300).nullable().optional(),
+  initialPaymentDateEntryMode: dateEntryModeSchema.optional(),
+  initialPaymentDate: z.string().trim().max(20).nullable().optional(),
+  initialPaymentMethod: z.string().trim().max(30).optional(),
+  initialPaymentReference: z.string().trim().max(120).nullable().optional(),
+  initialPaymentLateReasonCode: z.string().trim().max(40).nullable().optional(),
+  initialPaymentLateReasonNote: z.string().trim().max(300).nullable().optional(),
+  designatedReceiverStatus: z.string().trim().max(40).optional(),
+  designatedReceiverUserId: z.string().uuid().nullable().optional(),
+};
+
 const previewSchema = z.object({
   customerId: z.number().int().positive().optional(),
   customer: newCustomerSchema.optional(),
@@ -36,6 +52,7 @@ const previewSchema = z.object({
   initialPaymentNotes: z.string().trim().max(500).nullable().optional(),
   remarks: z.string().trim().max(500).nullable().optional(),
   replacesInvoiceId: z.number().int().positive().nullable().optional(),
+  ...stage17FieldsShape,
 });
 
 const createSchema = previewSchema.extend({
@@ -58,6 +75,7 @@ const updateSchema = z.object({
   initialPaymentNotes: z.string().trim().max(500).nullable().optional(),
   remarks: z.string().trim().max(500).nullable().optional(),
   confirmReady: z.boolean().optional(),
+  ...stage17FieldsShape,
 });
 
 const submitSchema = z.object({
@@ -112,9 +130,9 @@ export class InvoiceIntentsController {
 
   preview = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      getActor(req);
+      const actor = getActor(req);
       const input = parseBody(previewSchema, req.body);
-      const data = await this.service.previewIssuance(input);
+      const data = await this.service.previewIssuance(input, actor);
       res.status(200).json({ success: true, data });
     } catch (err) {
       next(err);
