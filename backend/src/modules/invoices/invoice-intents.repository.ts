@@ -1,5 +1,11 @@
 import type { Pool, PoolClient } from "pg";
 import type {
+  DateEntryMode,
+  DesignatedReceiverStatus,
+  LateEntryReasonCode,
+  Stage17PaymentMethod,
+} from "../../utils/business-date.js";
+import type {
   CashReconciliationDecision,
   InvoiceIssuanceIntentDto,
   InvoiceIssuanceIntentRow,
@@ -37,6 +43,19 @@ const INVOICE_INTENT_SELECT_COLUMNS = `
   cancellation_reason,
   cash_reconciliation_decision,
   replaces_invoice_id,
+  intent_hash_version,
+  actual_sale_date::text AS actual_sale_date,
+  sale_date_entry_mode,
+  sale_late_entry_reason_code,
+  sale_late_entry_reason_note,
+  initial_payment_date::text AS initial_payment_date,
+  initial_payment_date_entry_mode,
+  initial_payment_method,
+  initial_payment_reference,
+  initial_payment_late_reason_code,
+  initial_payment_late_reason_note,
+  designated_receiver_status,
+  designated_receiver_user_id,
   created_at::text AS created_at,
   updated_at::text AS updated_at
 `;
@@ -89,6 +108,19 @@ export function mapInvoiceIntentRowToDto(
       row.replaces_invoice_id !== null && row.replaces_invoice_id !== undefined
         ? Number(row.replaces_invoice_id)
         : null,
+    intentHashVersion: Number(row.intent_hash_version) === 2 ? 2 : 1,
+    actualSaleDate: row.actual_sale_date ?? null,
+    saleDateEntryMode: row.sale_date_entry_mode ?? "SAME_DAY",
+    saleLateEntryReasonCode: row.sale_late_entry_reason_code ?? null,
+    saleLateEntryReasonNote: row.sale_late_entry_reason_note ?? null,
+    initialPaymentDate: row.initial_payment_date ?? null,
+    initialPaymentDateEntryMode: row.initial_payment_date_entry_mode ?? "SAME_DAY",
+    initialPaymentMethod: row.initial_payment_method ?? "CASH",
+    initialPaymentReference: row.initial_payment_reference ?? null,
+    initialPaymentLateReasonCode: row.initial_payment_late_reason_code ?? null,
+    initialPaymentLateReasonNote: row.initial_payment_late_reason_note ?? null,
+    designatedReceiverStatus: row.designated_receiver_status ?? "ACTOR_SELF",
+    designatedReceiverUserId: row.designated_receiver_user_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -149,6 +181,19 @@ export async function insertInvoiceIntentDraft(
     initialCashTendered: string | null;
     initialPaymentNotes: string | null;
     replacesInvoiceId?: number | null;
+    intentHashVersion?: 1 | 2;
+    actualSaleDate?: string | null;
+    saleDateEntryMode?: DateEntryMode;
+    saleLateEntryReasonCode?: LateEntryReasonCode | null;
+    saleLateEntryReasonNote?: string | null;
+    initialPaymentDate?: string | null;
+    initialPaymentDateEntryMode?: DateEntryMode;
+    initialPaymentMethod?: Stage17PaymentMethod;
+    initialPaymentReference?: string | null;
+    initialPaymentLateReasonCode?: LateEntryReasonCode | null;
+    initialPaymentLateReasonNote?: string | null;
+    designatedReceiverStatus?: DesignatedReceiverStatus;
+    designatedReceiverUserId?: string | null;
   }
 ): Promise<InvoiceIssuanceIntentRow> {
   const res = await client.query<InvoiceIssuanceIntentRow>(
@@ -165,9 +210,22 @@ export async function insertInvoiceIntentDraft(
        initial_cash_tendered,
        initial_payment_notes,
        replaces_invoice_id,
+       intent_hash_version,
+       actual_sale_date,
+       sale_date_entry_mode,
+       sale_late_entry_reason_code,
+       sale_late_entry_reason_note,
+       initial_payment_date,
+       initial_payment_date_entry_mode,
+       initial_payment_method,
+       initial_payment_reference,
+       initial_payment_late_reason_code,
+       initial_payment_late_reason_note,
+       designated_receiver_status,
+       designated_receiver_user_id,
        revision,
        status
-     ) VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, 1, 'DRAFT')
+     ) VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, 1, 'DRAFT')
      RETURNING ${INVOICE_INTENT_SELECT_COLUMNS}`,
     [
       params.clientIntentKey,
@@ -182,6 +240,19 @@ export async function insertInvoiceIntentDraft(
       params.initialCashTendered,
       params.initialPaymentNotes,
       params.replacesInvoiceId ?? null,
+      params.intentHashVersion ?? 1,
+      params.actualSaleDate ?? null,
+      params.saleDateEntryMode ?? "SAME_DAY",
+      params.saleLateEntryReasonCode ?? null,
+      params.saleLateEntryReasonNote ?? null,
+      params.initialPaymentDate ?? null,
+      params.initialPaymentDateEntryMode ?? "SAME_DAY",
+      params.initialPaymentMethod ?? "CASH",
+      params.initialPaymentReference ?? null,
+      params.initialPaymentLateReasonCode ?? null,
+      params.initialPaymentLateReasonNote ?? null,
+      params.designatedReceiverStatus ?? "ACTOR_SELF",
+      params.designatedReceiverUserId ?? null,
     ]
   );
   return res.rows[0];
@@ -201,6 +272,18 @@ export async function updateInvoiceIntentDraftOrConfirm(
     initialPaymentNotes: string | null;
     nextRevision: number;
     nextStatus: "DRAFT" | "READY";
+    actualSaleDate?: string | null;
+    saleDateEntryMode?: DateEntryMode;
+    saleLateEntryReasonCode?: LateEntryReasonCode | null;
+    saleLateEntryReasonNote?: string | null;
+    initialPaymentDate?: string | null;
+    initialPaymentDateEntryMode?: DateEntryMode;
+    initialPaymentMethod?: Stage17PaymentMethod;
+    initialPaymentReference?: string | null;
+    initialPaymentLateReasonCode?: LateEntryReasonCode | null;
+    initialPaymentLateReasonNote?: string | null;
+    designatedReceiverStatus?: DesignatedReceiverStatus;
+    designatedReceiverUserId?: string | null;
   }
 ): Promise<InvoiceIssuanceIntentRow> {
   const res = await client.query<InvoiceIssuanceIntentRow>(
@@ -214,7 +297,19 @@ export async function updateInvoiceIntentDraftOrConfirm(
          initial_cash_tendered = $8,
          initial_payment_notes = $9,
          revision = $10,
-         status = $11
+         status = $11,
+         actual_sale_date = $12,
+         sale_date_entry_mode = $13,
+         sale_late_entry_reason_code = $14,
+         sale_late_entry_reason_note = $15,
+         initial_payment_date = $16,
+         initial_payment_date_entry_mode = $17,
+         initial_payment_method = $18,
+         initial_payment_reference = $19,
+         initial_payment_late_reason_code = $20,
+         initial_payment_late_reason_note = $21,
+         designated_receiver_status = $22,
+         designated_receiver_user_id = $23
      WHERE id = $1
      RETURNING ${INVOICE_INTENT_SELECT_COLUMNS}`,
     [
@@ -229,6 +324,18 @@ export async function updateInvoiceIntentDraftOrConfirm(
       params.initialPaymentNotes,
       params.nextRevision,
       params.nextStatus,
+      params.actualSaleDate ?? null,
+      params.saleDateEntryMode ?? "SAME_DAY",
+      params.saleLateEntryReasonCode ?? null,
+      params.saleLateEntryReasonNote ?? null,
+      params.initialPaymentDate ?? null,
+      params.initialPaymentDateEntryMode ?? "SAME_DAY",
+      params.initialPaymentMethod ?? "CASH",
+      params.initialPaymentReference ?? null,
+      params.initialPaymentLateReasonCode ?? null,
+      params.initialPaymentLateReasonNote ?? null,
+      params.designatedReceiverStatus ?? "ACTOR_SELF",
+      params.designatedReceiverUserId ?? null,
     ]
   );
   return res.rows[0];

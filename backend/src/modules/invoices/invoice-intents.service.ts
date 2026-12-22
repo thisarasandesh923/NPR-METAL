@@ -24,7 +24,25 @@ import {
   type MaterialWithVehiclePriceRow,
 } from "../materials/materials.repository.js";
 import { insertCashPayment } from "../payments/payments.repository.js";
-import { findUserSnapshotById } from "../payment-intents/payment-intents.repository.js";
+import {
+  findUserSnapshotById,
+  insertPaymentIntentDraft,
+} from "../payment-intents/payment-intents.repository.js";
+import {
+  computeCanonicalRequestHashV2,
+  computeSemanticCreationHashV2,
+} from "../payment-intents/payment-intents.service.js";
+import {
+  assertSameDayNotCrossedMidnight,
+  isStage17BusinessDatesEnabled,
+  isStage17NonCashEnabled,
+  validatePaymentMethodAndCustody,
+  validateTransactionalBusinessDate,
+  type DateEntryMode,
+  type DesignatedReceiverStatus,
+  type LateEntryReasonCode,
+  type Stage17PaymentMethod,
+} from "../../utils/business-date.js";
 import {
   cancelInvoiceIntentRow,
   findInvoiceIntentByClientKey,
@@ -140,13 +158,269 @@ export function computeConfirmedInvoiceRequestHash(params: {
     .digest("hex");
 }
 
+function hasStage17InvoiceInput(input: PreviewInvoiceIntentInput): boolean {
+  return (
+    input.saleDateEntryMode !== undefined ||
+    (input.actualSaleDate !== undefined && input.actualSaleDate !== null) ||
+    (input.saleLateEntryReasonCode !== undefined && input.saleLateEntryReasonCode !== null) ||
+    (input.saleLateEntryReasonNote !== undefined && input.saleLateEntryReasonNote !== null) ||
+    input.initialPaymentDateEntryMode !== undefined ||
+    (input.initialPaymentDate !== undefined && input.initialPaymentDate !== null) ||
+    (input.initialPaymentMethod !== undefined && input.initialPaymentMethod !== "CASH") ||
+    (input.initialPaymentReference !== undefined && input.initialPaymentReference !== null) ||
+    (input.initialPaymentLateReasonCode !== undefined && input.initialPaymentLateReasonCode !== null) ||
+    (input.initialPaymentLateReasonNote !== undefined && input.initialPaymentLateReasonNote !== null) ||
+    (input.designatedReceiverStatus !== undefined && input.designatedReceiverStatus !== "ACTOR_SELF") ||
+    (input.designatedReceiverUserId !== undefined && input.designatedReceiverUserId !== null)
+  );
+}
+
+interface Stage17ResolvedInvoiceMeta {
+  intentHashVersion: 1 | 2;
+  actualSaleDate: string | null;
+  saleDateEntryMode: DateEntryMode;
+  saleLateEntryReasonCode: LateEntryReasonCode | null;
+  saleLateEntryReasonNote: string | null;
+  initialPaymentDate: string | null;
+  initialPaymentDateEntryMode: DateEntryMode;
+  initialPaymentMethod: Stage17PaymentMethod;
+  initialPaymentReference: string | null;
+  initialPaymentLateReasonCode: LateEntryReasonCode | null;
+  initialPaymentLateReasonNote: string | null;
+  designatedReceiverStatus: DesignatedReceiverStatus;
+  designatedReceiverUserId: string | null;
+  requiresOwnerBankVerification: boolean;
+}
+
+function resolveStage17InvoiceMeta(params: {
+  input: PreviewInvoiceIntentInput;
+  actor?: InvoiceIntentActorContext;
+  forcedHashVersion?: 1 | 2;
+  hasInitialPayment: boolean;
+}): Stage17ResolvedInvoiceMeta {
+  const stage17Requested = hasStage17InvoiceInput(params.input);
+  const datesEnabled = isStage17BusinessDatesEnabled();
+  const nonCashEnabled = isStage17NonCashEnabled();
+
+  if (stage17Requested && !datesEnabled && !nonCashEnabled) {
+    if (
+      params.input.initialPaymentMethod &&
+      params.input.initialPaymentMethod !== "CASH"
+    ) {
+      throw new ConflictError(
+        "Non-cash payment methods (BANK_DEPOSIT / BANK_TRANSFER) are currently disabled.",
+        "NON_CASH_DISABLED"
+      );
+    }
+    throw new ConflictError(
+      "Stage 17 business-date fields are currently disabled.",
+      "STAGE17_BUSINESS_DATES_DISABLED"
+    );
+  }
+
+  const useV2 =
+    params.forcedHashVersion === 2 ||
+    (params.forcedHashVersion !== 1 && (datesEnabled || nonCashEnabled || stage17Requested));
+
+  if (!useV2) {
+    return {
+      intentHashVersion: 1,
+      actualSaleDate: null,
+      saleDateEntryMode: "SAME_DAY",
+      saleLateEntryReasonCode: null,
+      saleLateEntryReasonNote: null,
+      initialPaymentDate: null,
+      initialPaymentDateEntryMode: "SAME_DAY",
+      initialPaymentMethod: "CASH",
+      initialPaymentReference: null,
+      initialPaymentLateReasonCode: null,
+      initialPaymentLateReasonNote: null,
+      designatedReceiverStatus: "ACTOR_SELF",
+      designatedReceiverUserId: null,
+      requiresOwnerBankVerification: false,
+    };
+  }
+
+  const actorRole = params.actor?.role ?? "CASHIER";
+  const actorUserId = params.actor?.userId ?? "00000000-0000-0000-0000-000000000000";
+
+  const saleDate = validateTransactionalBusinessDate({
+    mode: params.input.saleDateEntryMode,
+    providedDate: params.input.actualSaleDate,
+    lateEntryReasonCode: params.input.saleLateEntryReasonCode,
+    lateEntryReasonNote: params.input.saleLateEntryReasonNote,
+    actorRole,
+    fieldLabel: "Actual sale date",
+  });
+
+  const payCustody = validatePaymentMethodAndCustody({
+    paymentMethod: params.input.initialPaymentMethod,
+    externalReference: params.input.initialPaymentReference,
+    designatedReceiverStatus: params.input.designatedReceiverStatus,
+    designatedReceiverUserId: params.input.designatedReceiverUserId,
+    actorUserId,
+    actorRole,
+    hasAmount: params.hasInitialPayment,
+  });
+
+  if (!params.hasInitialPayment) {
+    return {
+      intentHashVersion: 2,
+      actualSaleDate: saleDate.businessDate,
+      saleDateEntryMode: saleDate.entryMode,
+      saleLateEntryReasonCode: saleDate.lateEntryReasonCode,
+      saleLateEntryReasonNote: saleDate.lateEntryReasonNote,
+      initialPaymentDate: null,
+      initialPaymentDateEntryMode: "SAME_DAY",
+      initialPaymentMethod: "CASH",
+      initialPaymentReference: null,
+      initialPaymentLateReasonCode: null,
+      initialPaymentLateReasonNote: null,
+      designatedReceiverStatus: "ACTOR_SELF",
+      designatedReceiverUserId: null,
+      requiresOwnerBankVerification: false,
+    };
+  }
+
+  const payDate = validateTransactionalBusinessDate({
+    mode: params.input.initialPaymentDateEntryMode ?? "SAME_DAY",
+    providedDate: params.input.initialPaymentDate,
+    lateEntryReasonCode: params.input.initialPaymentLateReasonCode,
+    lateEntryReasonNote: params.input.initialPaymentLateReasonNote,
+    actorRole,
+    fieldLabel: "Initial payment received date",
+  });
+
+  if (payDate.businessDate < saleDate.businessDate) {
+    throw new ValidationError(
+      `Initial payment date (${payDate.businessDate}) cannot precede the actual sale date (${saleDate.businessDate}).`,
+      "PAYMENT_PREDATES_INVOICE_SALE_DATE"
+    );
+  }
+
+  return {
+    intentHashVersion: 2,
+    actualSaleDate: saleDate.businessDate,
+    saleDateEntryMode: saleDate.entryMode,
+    saleLateEntryReasonCode: saleDate.lateEntryReasonCode,
+    saleLateEntryReasonNote: saleDate.lateEntryReasonNote,
+    initialPaymentDate: payDate.businessDate,
+    initialPaymentDateEntryMode: payDate.entryMode,
+    initialPaymentMethod: payCustody.paymentMethod,
+    initialPaymentReference: payCustody.externalReference,
+    initialPaymentLateReasonCode: payDate.lateEntryReasonCode,
+    initialPaymentLateReasonNote: payDate.lateEntryReasonNote,
+    designatedReceiverStatus: payCustody.designatedReceiverStatus,
+    designatedReceiverUserId: payCustody.designatedReceiverUserId,
+    requiresOwnerBankVerification: payCustody.requiresOwnerBankVerification,
+  };
+}
+
+export function computeSemanticInvoiceRequestHashV2(
+  input: PreviewInvoiceIntentInput,
+  meta: Stage17ResolvedInvoiceMeta
+): string {
+  const base = JSON.parse(
+    createHash("sha256").update("v2-base").digest("hex") ? "0" : "0"
+  );
+  void base;
+  const semantic = {
+    schemaVersion: 2,
+    customerId: input.customerId ?? null,
+    customer: input.customer
+      ? {
+          name: input.customer.name.trim(),
+          phone: input.customer.phone.trim(),
+          location: input.customer.location.trim(),
+          notes: input.customer.notes?.trim() || null,
+        }
+      : null,
+    items: input.items.map((item) => ({
+      materialId: item.materialId,
+      vehicleCategory: item.vehicleCategory ?? input.vehicleCategory ?? null,
+      pricingUnit: item.pricingUnit ?? null,
+      quantity: String(item.quantity).trim(),
+    })),
+    hasTransport: input.hasTransport,
+    transportFee: String(input.transportFee).trim(),
+    initialPaymentAmount: String(input.initialPaymentAmount ?? "0.00").trim(),
+    initialCashTendered:
+      input.initialCashTendered !== undefined &&
+      input.initialCashTendered !== null &&
+      String(input.initialCashTendered).trim() !== ""
+        ? String(input.initialCashTendered).trim()
+        : null,
+    initialPaymentNotes: input.initialPaymentNotes?.trim() || null,
+    remarks: input.remarks?.trim() || null,
+    ...(input.replacesInvoiceId !== undefined && input.replacesInvoiceId !== null
+      ? { replacesInvoiceId: input.replacesInvoiceId }
+      : {}),
+    saleDateEntryMode: meta.saleDateEntryMode,
+    actualSaleDate: meta.actualSaleDate,
+    saleLateEntryReasonCode: meta.saleLateEntryReasonCode,
+    saleLateEntryReasonNote: meta.saleLateEntryReasonNote,
+    initialPaymentDateEntryMode: meta.initialPaymentDateEntryMode,
+    initialPaymentDate: meta.initialPaymentDate,
+    initialPaymentMethod: meta.initialPaymentMethod,
+    initialPaymentReference: meta.initialPaymentReference,
+    initialPaymentLateReasonCode: meta.initialPaymentLateReasonCode,
+    initialPaymentLateReasonNote: meta.initialPaymentLateReasonNote,
+    designatedReceiverStatus: meta.designatedReceiverStatus,
+    designatedReceiverUserId: meta.designatedReceiverUserId,
+  };
+  return createHash("sha256").update(JSON.stringify(semantic), "utf8").digest("hex");
+}
+
+export function computeConfirmedInvoiceRequestHashV2(params: {
+  customerId: number | null;
+  newCustomer: IssuanceNewCustomerPayload | null;
+  issuancePayload: IssuancePayloadSnapshot;
+  grandTotal: string;
+  initialPaymentAmount: string;
+  initialCashTendered: string | null;
+  initialPaymentNotes: string | null;
+  replacesInvoiceId?: number | null;
+  meta: Stage17ResolvedInvoiceMeta;
+}): string {
+  const canonical = {
+    schemaVersion: 2,
+    customerId: params.customerId,
+    newCustomer: params.newCustomer,
+    issuancePayload: params.issuancePayload,
+    grandTotal: params.grandTotal,
+    initialPaymentAmount: params.initialPaymentAmount,
+    initialCashTendered: params.initialCashTendered,
+    initialPaymentNotes: params.initialPaymentNotes,
+    ...(params.replacesInvoiceId !== undefined && params.replacesInvoiceId !== null
+      ? { replacesInvoiceId: params.replacesInvoiceId }
+      : {}),
+    saleDateEntryMode: params.meta.saleDateEntryMode,
+    actualSaleDate: params.meta.actualSaleDate,
+    saleLateEntryReasonCode: params.meta.saleLateEntryReasonCode,
+    saleLateEntryReasonNote: params.meta.saleLateEntryReasonNote,
+    initialPaymentDateEntryMode: params.meta.initialPaymentDateEntryMode,
+    initialPaymentDate: params.meta.initialPaymentDate,
+    initialPaymentMethod: params.meta.initialPaymentMethod,
+    initialPaymentReference: params.meta.initialPaymentReference,
+    initialPaymentLateReasonCode: params.meta.initialPaymentLateReasonCode,
+    initialPaymentLateReasonNote: params.meta.initialPaymentLateReasonNote,
+    designatedReceiverStatus: params.meta.designatedReceiverStatus,
+    designatedReceiverUserId: params.meta.designatedReceiverUserId,
+  };
+  return createHash("sha256")
+    .update(JSON.stringify(canonical), "utf8")
+    .digest("hex");
+}
+
 export class InvoiceIntentsService {
   constructor(private readonly pool: Pool) {}
 
   private async computePreviewInTx(
     client: PoolClient,
     input: PreviewInvoiceIntentInput,
-    readOnly: boolean
+    readOnly: boolean,
+    actor?: InvoiceIntentActorContext,
+    forcedHashVersion?: 1 | 2
   ): Promise<InvoiceIssuancePreviewResult> {
     if (
       (input.customerId !== undefined && input.customer !== undefined) ||
@@ -367,16 +641,47 @@ export class InvoiceIntentsService {
         ? input.initialPaymentNotes?.trim() || null
         : null;
 
-    const canonicalRequestHash = computeConfirmedInvoiceRequestHash({
-      customerId: input.customerId ?? null,
-      newCustomer: normalizedNewCustomer,
-      issuancePayload,
-      grandTotal,
-      initialPaymentAmount,
-      initialCashTendered,
-      initialPaymentNotes,
-      replacesInvoiceId: input.replacesInvoiceId ?? null,
+    const meta = resolveStage17InvoiceMeta({
+      input,
+      actor,
+      forcedHashVersion,
+      hasInitialPayment: initialPaymentCents > 0n,
     });
+
+    if (
+      meta.initialPaymentMethod !== "CASH" &&
+      initialChangeReturned !== null &&
+      initialChangeReturned !== "0.00"
+    ) {
+      throw new ValidationError(
+        "Non-cash payments cannot return cash change.",
+        "INVALID_NON_CASH_CHANGE"
+      );
+    }
+
+    const canonicalRequestHash =
+      meta.intentHashVersion === 2
+        ? computeConfirmedInvoiceRequestHashV2({
+            customerId: input.customerId ?? null,
+            newCustomer: normalizedNewCustomer,
+            issuancePayload,
+            grandTotal,
+            initialPaymentAmount,
+            initialCashTendered,
+            initialPaymentNotes,
+            replacesInvoiceId: input.replacesInvoiceId ?? null,
+            meta,
+          })
+        : computeConfirmedInvoiceRequestHash({
+            customerId: input.customerId ?? null,
+            newCustomer: normalizedNewCustomer,
+            issuancePayload,
+            grandTotal,
+            initialPaymentAmount,
+            initialCashTendered,
+            initialPaymentNotes,
+            replacesInvoiceId: input.replacesInvoiceId ?? null,
+          });
 
     return {
       customerId: input.customerId ?? null,
@@ -389,16 +694,30 @@ export class InvoiceIntentsService {
       initialChangeReturned,
       initialPaymentNotes,
       canonicalRequestHash,
+      intentHashVersion: meta.intentHashVersion,
+      actualSaleDate: meta.actualSaleDate,
+      saleDateEntryMode: meta.saleDateEntryMode,
+      saleLateEntryReasonCode: meta.saleLateEntryReasonCode,
+      saleLateEntryReasonNote: meta.saleLateEntryReasonNote,
+      initialPaymentDate: meta.initialPaymentDate,
+      initialPaymentDateEntryMode: meta.initialPaymentDateEntryMode,
+      initialPaymentMethod: meta.initialPaymentMethod,
+      initialPaymentReference: meta.initialPaymentReference,
+      initialPaymentLateReasonCode: meta.initialPaymentLateReasonCode,
+      initialPaymentLateReasonNote: meta.initialPaymentLateReasonNote,
+      designatedReceiverStatus: meta.designatedReceiverStatus,
+      designatedReceiverUserId: meta.designatedReceiverUserId,
     };
   }
 
   async previewIssuance(
-    input: PreviewInvoiceIntentInput
+    input: PreviewInvoiceIntentInput,
+    actor?: InvoiceIntentActorContext
   ): Promise<InvoiceIssuancePreviewResult> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN READ ONLY");
-      const preview = await this.computePreviewInTx(client, input, true);
+      const preview = await this.computePreviewInTx(client, input, true, actor);
       await client.query("COMMIT");
       return preview;
     } catch (err) {
@@ -413,7 +732,16 @@ export class InvoiceIntentsService {
     input: CreateInvoiceIntentInput,
     actor: InvoiceIntentActorContext
   ): Promise<{ intent: InvoiceIssuanceIntentDto; recovered: boolean }> {
-    const semanticHash = computeSemanticInvoiceRequestHash(input);
+    const initPayVal = Number(String(input.initialPaymentAmount ?? "0").trim() || "0");
+    const preMeta = resolveStage17InvoiceMeta({
+      input,
+      actor,
+      hasInitialPayment: Number.isFinite(initPayVal) && initPayVal > 0,
+    });
+    const semanticHash =
+      preMeta.intentHashVersion === 2
+        ? computeSemanticInvoiceRequestHashV2(input, preMeta)
+        : computeSemanticInvoiceRequestHash(input);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -470,7 +798,7 @@ export class InvoiceIntentsService {
         }
       }
 
-      const preview = await this.computePreviewInTx(client, input, false);
+      const preview = await this.computePreviewInTx(client, input, false, actor, preMeta.intentHashVersion);
       let inserted;
       try {
         inserted = await insertInvoiceIntentDraft(client, {
@@ -486,6 +814,19 @@ export class InvoiceIntentsService {
           initialCashTendered: preview.initialCashTendered,
           initialPaymentNotes: preview.initialPaymentNotes,
           replacesInvoiceId: input.replacesInvoiceId ?? null,
+          intentHashVersion: preview.intentHashVersion,
+          actualSaleDate: preview.actualSaleDate,
+          saleDateEntryMode: preview.saleDateEntryMode,
+          saleLateEntryReasonCode: preview.saleLateEntryReasonCode,
+          saleLateEntryReasonNote: preview.saleLateEntryReasonNote,
+          initialPaymentDate: preview.initialPaymentDate,
+          initialPaymentDateEntryMode: preview.initialPaymentDateEntryMode,
+          initialPaymentMethod: preview.initialPaymentMethod,
+          initialPaymentReference: preview.initialPaymentReference,
+          initialPaymentLateReasonCode: preview.initialPaymentLateReasonCode,
+          initialPaymentLateReasonNote: preview.initialPaymentLateReasonNote,
+          designatedReceiverStatus: preview.designatedReceiverStatus,
+          designatedReceiverUserId: preview.designatedReceiverUserId,
         });
       } catch (insertErr) {
         if (!isPgErrorCode(insertErr, "23505")) {
@@ -572,6 +913,7 @@ export class InvoiceIntentsService {
         throw new ConflictError("DRAFT invoice intent has expired.", "INTENT_EXPIRED");
       }
 
+      const existingHashVersion = Number(existing.intent_hash_version) === 2 ? 2 : 1;
       const mergedInput: PreviewInvoiceIntentInput = {
         customerId:
           input.customer !== undefined
@@ -607,9 +949,59 @@ export class InvoiceIntentsService {
           existing.replaces_invoice_id !== undefined
             ? Number(existing.replaces_invoice_id)
             : undefined,
+        ...(existingHashVersion === 2
+          ? {
+              saleDateEntryMode: input.saleDateEntryMode ?? existing.sale_date_entry_mode,
+              actualSaleDate:
+                input.actualSaleDate !== undefined
+                  ? input.actualSaleDate
+                  : existing.actual_sale_date,
+              saleLateEntryReasonCode:
+                input.saleLateEntryReasonCode !== undefined
+                  ? input.saleLateEntryReasonCode
+                  : existing.sale_late_entry_reason_code,
+              saleLateEntryReasonNote:
+                input.saleLateEntryReasonNote !== undefined
+                  ? input.saleLateEntryReasonNote
+                  : existing.sale_late_entry_reason_note,
+              initialPaymentDateEntryMode:
+                input.initialPaymentDateEntryMode ??
+                existing.initial_payment_date_entry_mode,
+              initialPaymentDate:
+                input.initialPaymentDate !== undefined
+                  ? input.initialPaymentDate
+                  : existing.initial_payment_date,
+              initialPaymentMethod:
+                input.initialPaymentMethod ?? existing.initial_payment_method,
+              initialPaymentReference:
+                input.initialPaymentReference !== undefined
+                  ? input.initialPaymentReference
+                  : existing.initial_payment_reference,
+              initialPaymentLateReasonCode:
+                input.initialPaymentLateReasonCode !== undefined
+                  ? input.initialPaymentLateReasonCode
+                  : existing.initial_payment_late_reason_code,
+              initialPaymentLateReasonNote:
+                input.initialPaymentLateReasonNote !== undefined
+                  ? input.initialPaymentLateReasonNote
+                  : existing.initial_payment_late_reason_note,
+              designatedReceiverStatus:
+                input.designatedReceiverStatus ?? existing.designated_receiver_status,
+              designatedReceiverUserId:
+                input.designatedReceiverUserId !== undefined
+                  ? input.designatedReceiverUserId
+                  : existing.designated_receiver_user_id,
+            }
+          : {}),
       };
 
-      const preview = await this.computePreviewInTx(client, mergedInput, false);
+      const preview = await this.computePreviewInTx(
+        client,
+        mergedInput,
+        false,
+        actor,
+        existingHashVersion
+      );
       const nextStatus = input.confirmReady ? "READY" : "DRAFT";
 
       const updated = await updateInvoiceIntentDraftOrConfirm(client, {
@@ -624,6 +1016,18 @@ export class InvoiceIntentsService {
         initialPaymentNotes: preview.initialPaymentNotes,
         nextRevision: Number(existing.revision) + 1,
         nextStatus,
+        actualSaleDate: preview.actualSaleDate,
+        saleDateEntryMode: preview.saleDateEntryMode,
+        saleLateEntryReasonCode: preview.saleLateEntryReasonCode,
+        saleLateEntryReasonNote: preview.saleLateEntryReasonNote,
+        initialPaymentDate: preview.initialPaymentDate,
+        initialPaymentDateEntryMode: preview.initialPaymentDateEntryMode,
+        initialPaymentMethod: preview.initialPaymentMethod,
+        initialPaymentReference: preview.initialPaymentReference,
+        initialPaymentLateReasonCode: preview.initialPaymentLateReasonCode,
+        initialPaymentLateReasonNote: preview.initialPaymentLateReasonNote,
+        designatedReceiverStatus: preview.designatedReceiverStatus,
+        designatedReceiverUserId: preview.designatedReceiverUserId,
       });
 
       await client.query("COMMIT");
@@ -707,14 +1111,43 @@ export class InvoiceIntentsService {
           2,
           "Initial payment"
         );
+        const isV2 = Number(intent.intent_hash_version) === 2;
+        if (isV2 && isStage17BusinessDatesEnabled()) {
+          assertSameDayNotCrossedMidnight({
+            entryMode: intent.sale_date_entry_mode,
+            frozenDate: intent.actual_sale_date,
+            label: "sale date",
+          });
+          if (initialPaymentCents > 0n) {
+            assertSameDayNotCrossedMidnight({
+              entryMode: intent.initial_payment_date_entry_mode,
+              frozenDate: intent.initial_payment_date,
+              label: "initial payment date",
+            });
+          }
+        }
+
         const isCrossUserRecovery = intent.created_by_user_id !== actor.userId;
 
         let cashReceiverUserId: string | null = null;
         let cashReceiverName: string | null = null;
         let receiverConfirmationReason: string | null = null;
+        let actualReceiverStatus:
+          | "LEGACY_UNVERIFIED"
+          | "RECORDED_USER"
+          | "DESIGNATED_USER"
+          | "BANK_ACCOUNT"
+          | "PENDING_OWNER_CUSTODY_VERIFICATION"
+          | "UNKNOWN_HISTORICAL" = isV2 ? "RECORDED_USER" : "LEGACY_UNVERIFIED";
+        let actualReceiverUserId: string | null = null;
 
         if (initialPaymentCents > 0n) {
-          if (isCrossUserRecovery) {
+          if (intent.initial_payment_method !== "CASH") {
+            cashReceiverUserId = actor.role === "CASHIER" ? null : actor.userId;
+            cashReceiverName = actor.fullName;
+            actualReceiverStatus = "BANK_ACCOUNT";
+            actualReceiverUserId = null;
+          } else if (isCrossUserRecovery) {
             if (!input.cashReceiverUserId) {
               throw new ValidationError(
                 "Owner recovery with initial payment requires explicit physical cash receiver confirmation.",
@@ -744,9 +1177,40 @@ export class InvoiceIntentsService {
             cashReceiverUserId = receiver.id;
             cashReceiverName = receiver.fullName;
             receiverConfirmationReason = trimmedReason;
+            actualReceiverStatus =
+              receiver.id === actor.userId ? "RECORDED_USER" : "DESIGNATED_USER";
+            actualReceiverUserId = receiver.id;
+          } else if (isV2 && intent.designated_receiver_status === "PENDING_OWNER_CUSTODY_VERIFICATION") {
+            cashReceiverUserId = actor.userId;
+            cashReceiverName = actor.fullName;
+            actualReceiverStatus = "PENDING_OWNER_CUSTODY_VERIFICATION";
+            actualReceiverUserId = null;
+          } else if (isV2 && intent.designated_receiver_status === "UNKNOWN_HISTORICAL") {
+            cashReceiverUserId = actor.userId;
+            cashReceiverName = actor.fullName;
+            actualReceiverStatus = "UNKNOWN_HISTORICAL";
+            actualReceiverUserId = null;
+          } else if (
+            isV2 &&
+            intent.designated_receiver_status === "DESIGNATED_USER" &&
+            intent.designated_receiver_user_id
+          ) {
+            const receiver = await findUserSnapshotById(
+              client,
+              intent.designated_receiver_user_id
+            );
+            if (!receiver || !receiver.isActive) {
+              throw new NotFoundError("Designated cash receiver not found.", "USER_NOT_FOUND");
+            }
+            cashReceiverUserId = receiver.id;
+            cashReceiverName = receiver.fullName;
+            actualReceiverStatus = "DESIGNATED_USER";
+            actualReceiverUserId = receiver.id;
           } else {
             cashReceiverUserId = actor.userId;
             cashReceiverName = actor.fullName;
+            actualReceiverStatus = isV2 ? "RECORDED_USER" : "LEGACY_UNVERIFIED";
+            actualReceiverUserId = isV2 ? actor.userId : null;
           }
         }
 
@@ -773,8 +1237,33 @@ export class InvoiceIntentsService {
               intent.replaces_invoice_id !== undefined
                 ? Number(intent.replaces_invoice_id)
                 : undefined,
+            ...(isV2
+              ? {
+                  saleDateEntryMode: intent.sale_date_entry_mode,
+                  actualSaleDate: intent.actual_sale_date,
+                  saleLateEntryReasonCode: intent.sale_late_entry_reason_code,
+                  saleLateEntryReasonNote: intent.sale_late_entry_reason_note,
+                  initialPaymentDateEntryMode: intent.initial_payment_date_entry_mode,
+                  initialPaymentDate: intent.initial_payment_date,
+                  initialPaymentMethod: intent.initial_payment_method,
+                  initialPaymentReference: intent.initial_payment_reference,
+                  initialPaymentLateReasonCode: intent.initial_payment_late_reason_code,
+                  initialPaymentLateReasonNote: intent.initial_payment_late_reason_note,
+                  designatedReceiverStatus: intent.designated_receiver_status,
+                  designatedReceiverUserId: intent.designated_receiver_user_id,
+                }
+              : {}),
           },
-          false
+          false,
+          isV2
+            ? {
+                userId: intent.created_by_user_id,
+                role: actor.role,
+                fullName: actor.fullName,
+                ipAddress: actor.ipAddress,
+              }
+            : undefined,
+          isV2 ? 2 : 1
         );
 
         if (recomputed.canonicalRequestHash !== intent.request_hash) {
@@ -877,6 +1366,10 @@ export class InvoiceIntentsService {
             invoiceRemarks: intent.issuance_payload.remarks,
             invoiceIssuanceIntentId: intent.id,
             replacedFromInvoiceId,
+            recordedSaleDate: isV2 ? intent.actual_sale_date : null,
+            saleDateEntryMode: isV2 ? intent.sale_date_entry_mode : "LEGACY_INFERRED",
+            lateEntryReasonCode: isV2 ? intent.sale_late_entry_reason_code : null,
+            lateEntryReasonNote: isV2 ? intent.sale_late_entry_reason_note : null,
           });
         } catch (draftErr) {
           if (isPgErrorCode(draftErr, "23505") && replacedFromInvoiceId !== null) {
@@ -908,7 +1401,91 @@ export class InvoiceIntentsService {
         });
 
         let committedPaymentId: number | null = null;
-        if (initialPaymentCents > 0n && cashReceiverUserId && cashReceiverName) {
+        let pendingBankIntentId: string | null = null;
+        const requiresPendingBankVerification =
+          initialPaymentCents > 0n &&
+          intent.initial_payment_method !== "CASH" &&
+          actor.role === "CASHIER";
+
+        if (initialPaymentCents > 0n && requiresPendingBankVerification) {
+          const bankClientKey = `initbank:${intent.id}`.slice(0, 64);
+          const plannedAllocations = [
+            {
+              invoiceId: draft.id,
+              amount: intent.initial_payment_amount,
+              expectedBalanceDue: intent.grand_total,
+            },
+          ];
+          const bankInitHash = computeSemanticCreationHashV2({
+            customerId: resolvedCustomer.id,
+            allocationMode: "SINGLE",
+            paymentAmount: intent.initial_payment_amount,
+            cashTendered: null,
+            singleInvoiceId: draft.id,
+            meta: {
+              intentHashVersion: 2,
+              actualPaymentDate: intent.initial_payment_date,
+              paymentDateEntryMode: intent.initial_payment_date_entry_mode,
+              paymentMethod: intent.initial_payment_method,
+              externalReference: intent.initial_payment_reference,
+              lateEntryReasonCode: intent.initial_payment_late_reason_code,
+              lateEntryReasonNote: intent.initial_payment_late_reason_note,
+              designatedReceiverStatus: "BANK_ACCOUNT",
+              designatedReceiverUserId: null,
+              requiresOwnerBankVerification: true,
+            },
+          });
+          const bankReqHash = computeCanonicalRequestHashV2({
+            customerId: resolvedCustomer.id,
+            allocationMode: "SINGLE",
+            paymentAmount: intent.initial_payment_amount,
+            cashTendered: null,
+            allocations: plannedAllocations,
+            meta: {
+              intentHashVersion: 2,
+              actualPaymentDate: intent.initial_payment_date,
+              paymentDateEntryMode: intent.initial_payment_date_entry_mode,
+              paymentMethod: intent.initial_payment_method,
+              externalReference: intent.initial_payment_reference,
+              lateEntryReasonCode: intent.initial_payment_late_reason_code,
+              lateEntryReasonNote: intent.initial_payment_late_reason_note,
+              designatedReceiverStatus: "BANK_ACCOUNT",
+              designatedReceiverUserId: null,
+              requiresOwnerBankVerification: true,
+            },
+          });
+          const bankDraft = await insertPaymentIntentDraft(client, {
+            clientIntentKey: bankClientKey,
+            customerId: resolvedCustomer.id,
+            createdByUserId: actor.userId,
+            allocationMode: "SINGLE",
+            paymentAmount: intent.initial_payment_amount,
+            cashTendered: null,
+            plannedAllocations,
+            initialRequestHash: bankInitHash,
+            requestHash: bankReqHash,
+            intentHashVersion: 2,
+            actualPaymentDate: intent.initial_payment_date,
+            paymentDateEntryMode: intent.initial_payment_date_entry_mode,
+            paymentMethod: intent.initial_payment_method,
+            externalReference: intent.initial_payment_reference,
+            lateEntryReasonCode: intent.initial_payment_late_reason_code,
+            lateEntryReasonNote: intent.initial_payment_late_reason_note,
+            designatedReceiverStatus: "BANK_ACCOUNT",
+            designatedReceiverUserId: null,
+          });
+          const bankPendingRes = await client.query<{ id: string }>(
+            `UPDATE public.payment_intents
+             SET status = 'READY',
+                 revision = 2,
+                 ready_at = NOW(),
+                 bank_verification_status = 'PENDING_BANK_VERIFICATION'
+             WHERE id = $1
+             RETURNING id`,
+            [bankDraft.id]
+          );
+          pendingBankIntentId = bankPendingRes.rows[0].id;
+        } else if (initialPaymentCents > 0n && cashReceiverUserId && cashReceiverName) {
           const initPayKey = createHash("sha256")
             .update(`issuance-initpay:${intent.id}`, "utf8")
             .digest("hex");
@@ -921,7 +1498,9 @@ export class InvoiceIntentsService {
             idempotencyKey: initPayKey,
             notes:
               intent.initial_payment_notes?.trim() ||
-              "Initial cash payment at invoice issue",
+              (intent.initial_payment_method === "CASH"
+                ? "Initial cash payment at invoice issue"
+                : `Initial ${intent.initial_payment_method.toLowerCase().replace("_", " ")} at invoice issue`),
             previousBalanceSnapshot: intent.grand_total,
             resultingBalanceSnapshot: formatScaledDecimal(
               parseScaledDecimal(intent.grand_total, 2, "Grand total") -
@@ -931,6 +1510,14 @@ export class InvoiceIntentsService {
             effectiveInvoiceLiabilitySnapshot: intent.grand_total,
             receivedByNameSnapshot: cashReceiverName,
             snapshotVersion: 1,
+            paymentMethod: isV2 ? intent.initial_payment_method : "CASH",
+            externalReference: isV2 ? intent.initial_payment_reference : null,
+            recordedPaymentDate: isV2 ? intent.initial_payment_date : null,
+            paymentDateEntryMode: isV2 ? intent.initial_payment_date_entry_mode : "LEGACY_INFERRED",
+            actualReceiverStatus,
+            actualReceiverUserId,
+            lateEntryReasonCode: isV2 ? intent.initial_payment_late_reason_code : null,
+            lateEntryReasonNote: isV2 ? intent.initial_payment_late_reason_note : null,
           });
           committedPaymentId = Number(createdPay.id);
         }
@@ -973,6 +1560,7 @@ export class InvoiceIntentsService {
           replayed: false,
           intent: mapInvoiceIntentRowToDto(committedIntent),
           invoice,
+          ...(pendingBankIntentId ? { pendingBankIntentId } : {}),
         };
       } catch (err) {
         await client.query("ROLLBACK").catch(() => undefined);

@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
+import {
+  isStage17BusinessDatesEnabled,
+  isStage17NonCashEnabled,
+  validateTransactionalBusinessDate,
+  type DateEntryMode,
+  type PaidFromCustody,
+} from "../../utils/business-date.js";
+import { colomboTodayIso, parseStrictIsoDate } from "../reports/reporting-period.js";
 import type { Pool } from "pg";
 import {
   ConflictError,
+  ForbiddenError,
   NotFoundError,
   UnauthorizedError,
   ValidationError,
@@ -1754,7 +1763,13 @@ export class PayrollService {
 
   async recordExpense(
     input: {
-      expenseDate: string;
+      expenseDate?: string;
+      dateEntryMode?: DateEntryMode;
+      expenseOccurrenceDate?: string | null;
+      actualPaidDate?: string | null;
+      paidFromCustody?: PaidFromCustody;
+      lateEntryReasonCode?: string | null;
+      lateEntryReasonNote?: string | null;
       category: string;
       description: string;
       amount: string | number;
@@ -1772,20 +1787,122 @@ export class PayrollService {
     if (!actorUserId) {
       throw new ValidationError("User identifier is required.");
     }
+    const actorRole: "OWNER" | "CASHIER" = actor.role === "OWNER" ? "OWNER" : "CASHIER";
 
-    const validated = validateOperationalExpenseInput(input);
+    const stage17ExpenseRequested =
+      input.dateEntryMode !== undefined ||
+      (input.expenseOccurrenceDate !== undefined && input.expenseOccurrenceDate !== null) ||
+      (input.actualPaidDate !== undefined && input.actualPaidDate !== null) ||
+      input.paidFromCustody !== undefined ||
+      (input.lateEntryReasonCode !== undefined && input.lateEntryReasonCode !== null) ||
+      (input.lateEntryReasonNote !== undefined && input.lateEntryReasonNote !== null);
+
+    if (stage17ExpenseRequested && !isStage17BusinessDatesEnabled()) {
+      throw new ConflictError(
+        "Stage 17 business-date expense fields are currently disabled.",
+        "STAGE17_BUSINESS_DATES_DISABLED"
+      );
+    }
+
+    const useStage17Expense =
+      isStage17BusinessDatesEnabled() && (stage17ExpenseRequested || !input.expenseDate);
+
+    let effectiveExpenseDate = input.expenseDate ?? "";
+    let occurrenceDate: string | null = null;
+    let actualPaidDate: string | null = null;
+    let dateEntryMode: "LEGACY_INFERRED" | DateEntryMode = "LEGACY_INFERRED";
+    let paidFromCustody: "LEGACY_UNVERIFIED" | PaidFromCustody = "LEGACY_UNVERIFIED";
+    let actualPayerUserId: string | null = null;
+    let lateEntryReasonCode: string | null = null;
+    let lateEntryReasonNote: string | null = null;
+
+    if (useStage17Expense) {
+      const paidDateCheck = validateTransactionalBusinessDate({
+        mode: input.dateEntryMode ?? "SAME_DAY",
+        providedDate: input.actualPaidDate ?? input.expenseDate ?? null,
+        lateEntryReasonCode: input.lateEntryReasonCode,
+        lateEntryReasonNote: input.lateEntryReasonNote,
+        actorRole,
+        fieldLabel: "Actual expense paid date",
+      });
+      actualPaidDate = paidDateCheck.businessDate;
+      effectiveExpenseDate = actualPaidDate;
+      dateEntryMode = paidDateCheck.entryMode;
+      lateEntryReasonCode = paidDateCheck.lateEntryReasonCode;
+      lateEntryReasonNote = paidDateCheck.lateEntryReasonNote;
+
+      const today = colomboTodayIso();
+      if (input.expenseOccurrenceDate) {
+        occurrenceDate = parseStrictIsoDate(
+          input.expenseOccurrenceDate,
+          "Expense occurrence date"
+        );
+        if (occurrenceDate > today) {
+          throw new ValidationError(
+            "Expense occurrence date cannot be in the future (Asia/Colombo).",
+            "FUTURE_BUSINESS_DATE_FORBIDDEN"
+          );
+        }
+        if (occurrenceDate > actualPaidDate) {
+          throw new ValidationError(
+            `Expense occurrence date (${occurrenceDate}) cannot be after actual paid date (${actualPaidDate}).`,
+            "INVALID_EXPENSE_DATE_ORDER"
+          );
+        }
+      } else {
+        occurrenceDate = actualPaidDate;
+      }
+
+      const custody = input.paidFromCustody ?? (actorRole === "OWNER" ? "OWNER_SAFE" : "CASHIER_DRAWER");
+      if (actorRole === "CASHIER" && custody === "OWNER_SAFE") {
+        throw new ForbiddenError(
+          "Cashiers cannot record expenses paid from Owner Safe.",
+          "FORBIDDEN_CUSTODY_ATTRIBUTION"
+        );
+      }
+      if (custody === "BANK_ACCOUNT" && !isStage17NonCashEnabled() && actorRole === "CASHIER") {
+        throw new ConflictError(
+          "Non-cash expense payment method is currently disabled.",
+          "NON_CASH_DISABLED"
+        );
+      }
+      paidFromCustody = custody;
+      actualPayerUserId = custody === "BANK_ACCOUNT" ? null : actorUserId;
+    }
+
+    const validated = validateOperationalExpenseInput({
+      ...input,
+      expenseDate: effectiveExpenseDate,
+    });
     const normalizedCategory = validated.category;
     const trimmedDesc = validated.description;
     const amountStr = validated.amountStr;
     const reqHash = createHash("sha256")
       .update(
-        JSON.stringify({
-          actor: actorUserId,
-          expenseDate: input.expenseDate,
-          category: normalizedCategory,
-          description: trimmedDesc,
-          amountStr,
-        })
+        JSON.stringify(
+          useStage17Expense
+            ? {
+                schemaVersion: 2,
+                actor: actorUserId,
+                expenseDate: effectiveExpenseDate,
+                occurrenceDate,
+                actualPaidDate,
+                dateEntryMode,
+                paidFromCustody,
+                lateEntryReasonCode,
+                lateEntryReasonNote,
+                category: normalizedCategory,
+                description: trimmedDesc,
+                amountStr,
+              }
+            : {
+                actor: actorUserId,
+                expenseDate: effectiveExpenseDate,
+                category: normalizedCategory,
+                description: trimmedDesc,
+                amountStr,
+              }
+        )
       )
       .digest("hex");
 
@@ -1820,16 +1937,25 @@ export class PayrollService {
 
       const ins = await client.query<{ id: string | number }>(
         `INSERT INTO public.operational_expenses (
-           expense_date, category, description, amount, recorded_by_owner_id, idempotency_key
-         ) VALUES ($1::date, $2, $3, $4, $5, $6)
+           expense_date, category, description, amount, recorded_by_owner_id, idempotency_key,
+           expense_occurrence_date, actual_paid_date, date_entry_mode, paid_from_custody,
+           actual_payer_user_id, late_entry_reason_code, late_entry_reason_note
+         ) VALUES ($1::date, $2, $3, $4, $5, $6, $7::date, $8::date, $9, $10, $11, $12, $13)
          RETURNING id`,
         [
-          input.expenseDate,
+          effectiveExpenseDate,
           normalizedCategory,
           trimmedDesc,
           amountStr,
           actorUserId,
           input.idempotencyKey,
+          occurrenceDate,
+          actualPaidDate,
+          dateEntryMode,
+          paidFromCustody,
+          actualPayerUserId,
+          lateEntryReasonCode,
+          lateEntryReasonNote,
         ]
       );
 

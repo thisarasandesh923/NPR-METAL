@@ -663,16 +663,16 @@ All integration and migration tests execute exclusively against **isolated, task
 
 ---
 
-## 17. Risks, Blockers and Unresolved Business Decisions
+## 17. Risks, Blockers and Approved Business Decisions (D1–D4)
 
-No technical blockers prevent Stage 17 implementation, **provided** the Owner/Operator confirms the following four business-rule decisions before Stage 17B coding begins:
+All four business-rule decisions were **approved by the Project Operator** ahead of Stage 17B.1:
 
-| ID | Business Decision Required from Owner | Recommended Default (Safe & Simple) |
+| ID | Business Decision | Approved Rule (Stage 17B.1+) |
 | :--- | :--- | :--- |
-| **D1** | **Non-Cash Payment Methods & Verification Authority:** Which non-cash customer payment methods should Cashiers be allowed to select (`BANK_DEPOSIT`, `BANK_TRANSFER`, `CHEQUE`), and should Cashier-entered bank payments start as `PENDING_VERIFICATION` (counted in Verified Money Received once Owner clicks Verify against bank SMS/statement) or immediately `VERIFIED` when slip reference is entered? | Allow **`CASH`**, **`BANK_DEPOSIT`**, and **`BANK_TRANSFER`** first (add `CHEQUE` only if cheques are accepted at NPR). Cashier-entered bank payments require a mandatory slip/reference number and start as **`PENDING_VERIFICATION`** (shown clearly in Section B *Pending/Uncleared* until Owner verifies in 1 click); Owner-entered bank payments can be marked **`VERIFIED`** immediately. |
-| **D2** | **Unpaid Expense Bills vs Paid-Only Expenses:** Confirmed that `operational_expenses` currently tracks **paid expenses only**. Adding `expense_occurrence_date` + `actual_paid_date` already distinguishes *Same-Period Expenses Paid* vs *Previous Expenses Settled in Period* (Scenarios 8–10). Does the Owner want to keep expenses strictly as **paid expenses** (recommended), or also track **unpaid supplier bills** awaiting future payment? | **Keep paid-only expenses with `occurrence_date` + `actual_paid_date`** in Stage 17. Avoids a duplicate accounts-payable ledger and keeps Cashier expense entry simple. |
-| **D3** | **Cashier Backdating Window Limit:** How many days back should a `CASHIER` be allowed to backdate a `Previous Date` transaction directly on forms before Owner entry/approval is required (e.g., `7` days, `30` days, or unlimited)? | **`7` calendar days** for `CASHIER` (covers weekends, holidays, power/internet outages, and short leave), while `OWNER` has unrestricted historical date authority (subject to Migration `029` approved-payroll lock on worker advances). |
-| **D4** | **Credit Note Effective Date Policy on Historical Sales:** When an Owner cancels/credits a historical invoice days later, should the Credit Note default to reducing Net Sales on the **cancellation date** (current Stage 03 rule, preserving previously closed daily sales snapshots) or allow Owner choice between *Cancellation Date* vs *Original Sale Date* (for pure void of a duplicate/erroneous invoice)? | Default to **Cancellation Date**, with an explicit Owner option **`Void on Original Sale Date`** when cancelling an invoice that never represented a real delivery. |
+| **D1** | **Non-Cash Payment Methods & Verification Authority** | **APPROVED:** Support `CASH`, `BANK_DEPOSIT`, and `BANK_TRANSFER` (**`CHEQUE` is excluded**). Cashier-entered bank payments require Owner verification before authoritative `public.payments` commitment, customer balance reduction, or confirmed receipt issuance. |
+| **D2** | **Paid-Only Expense Model** | **APPROVED:** Preserve the existing paid-only `operational_expenses` model enhanced with independent `expense_occurrence_date` and `actual_paid_date` columns (no duplicate unpaid-bill sub-ledger). |
+| **D3** | **Cashier Backdating Window Limit** | **APPROVED:** Cashier backdating is limited to **`7` Sri Lankan calendar days** (`Asia/Colombo`). Entries older than 7 days require Owner authorization. |
+| **D4** | **Credit Note Effective Date Policy** | **APPROVED:** Credit notes default to the **cancellation date**, with a controlled Owner-approved `ORIGINAL_SALE_DATE` correction option for genuine erroneous invoices; actual refund dates remain independent. |
 
 ---
 

@@ -641,15 +641,20 @@ export type ReportingPreset =
   | "yesterday"
   | "this_week"
   | "this_month"
+  | "last_month"
+  | "this_year"
   | "specific_date"
   | "custom"
   | "all_time";
+
+export type DateFilterMode = "effective" | "recorded";
 
 export interface ReportingPeriodFilterState {
   preset: ReportingPreset;
   date?: string;
   dateFrom?: string;
   dateTo?: string;
+  dateFilterMode?: DateFilterMode;
   dailyPage?: number;
 }
 

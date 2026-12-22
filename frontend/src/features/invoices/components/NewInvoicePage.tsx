@@ -1,3 +1,4 @@
+import { BusinessDateSelector } from "../../../components/ui/BusinessDateSelector.tsx";
 import { Icon } from "../../../components/ui/Icon.tsx";
 import { useLanguage } from "../../../i18n/LanguageContext.tsx";
 import { useInvoiceForm } from "../hooks/useInvoiceForm.ts";
@@ -38,6 +39,30 @@ export function NewInvoicePage({ onCancel, replacesInvoiceId }: NewInvoicePagePr
     handleChangeCashReceived,
     remarks,
     handleChangeRemarks,
+    features,
+    saleDateEntryMode,
+    setSaleDateEntryMode,
+    actualSaleDate,
+    setActualSaleDate,
+    saleLateEntryReasonCode,
+    setSaleLateEntryReasonCode,
+    saleLateEntryReasonNote,
+    setSaleLateEntryReasonNote,
+    initialPaymentMethod,
+    setInitialPaymentMethod,
+    initialPaymentReference,
+    setInitialPaymentReference,
+    initialPaymentDateEntryMode,
+    setInitialPaymentDateEntryMode,
+    initialPaymentDate,
+    setInitialPaymentDate,
+    initialPaymentLateReasonCode,
+    setInitialPaymentLateReasonCode,
+    initialPaymentLateReasonNote,
+    setInitialPaymentLateReasonNote,
+    designatedReceiverStatus,
+    setDesignatedReceiverStatus,
+    pendingBankIntentId,
     totals,
     isSubmitting,
     submitError,
@@ -94,6 +119,15 @@ export function NewInvoicePage({ onCancel, replacesInvoiceId }: NewInvoicePagePr
               </p>
             </div>
           </div>
+          {pendingBankIntentId && (
+            <div
+              role="status"
+              className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950"
+            >
+              <p className="font-extrabold">{t("pendingBankSubmittedTitle")}</p>
+              <p className="mt-1 text-xs">{t("pendingBankSubmittedBody")}</p>
+            </div>
+          )}
         </div>
 
         <InvoiceDetailPage
@@ -561,6 +595,23 @@ export function NewInvoicePage({ onCancel, replacesInvoiceId }: NewInvoicePagePr
       </section>
 
       <div className="space-y-6">
+        {features.stage17BusinessDatesEnabled && (
+          <BusinessDateSelector
+            label={t("actualSaleDateLabel")}
+            mode={saleDateEntryMode}
+            onChangeMode={setSaleDateEntryMode}
+            businessDate={actualSaleDate}
+            onChangeBusinessDate={setActualSaleDate}
+            reasonCode={saleLateEntryReasonCode}
+            onChangeReasonCode={setSaleLateEntryReasonCode}
+            reasonNote={saleLateEntryReasonNote}
+            onChangeReasonNote={setSaleLateEntryReasonNote}
+            colomboToday={features.colomboToday}
+            isOwner={isOwner}
+            disabled={isSubmitting}
+          />
+        )}
+
         <CustomerDetailsSection
           selectedCustomer={selectedCustomer}
           customerDraft={customerDraft}
@@ -601,6 +652,29 @@ export function NewInvoicePage({ onCancel, replacesInvoiceId }: NewInvoicePagePr
               isOverpayment={totals.isOverpayment}
               overpaymentAmount={totals.overpaymentAmount}
               disabled={isSubmitting}
+              stage17BusinessDatesEnabled={features.stage17BusinessDatesEnabled}
+              stage17NonCashEnabled={features.stage17NonCashEnabled}
+              isOwner={isOwner}
+              colomboToday={features.colomboToday}
+              actualSaleDate={
+                saleDateEntryMode === "SAME_DAY"
+                  ? features.colomboToday
+                  : actualSaleDate
+              }
+              paymentMethod={initialPaymentMethod}
+              onChangePaymentMethod={setInitialPaymentMethod}
+              externalReference={initialPaymentReference}
+              onChangeExternalReference={setInitialPaymentReference}
+              paymentDateEntryMode={initialPaymentDateEntryMode}
+              onChangePaymentDateEntryMode={setInitialPaymentDateEntryMode}
+              actualPaymentDate={initialPaymentDate}
+              onChangeActualPaymentDate={setInitialPaymentDate}
+              paymentLateReasonCode={initialPaymentLateReasonCode}
+              onChangePaymentLateReasonCode={setInitialPaymentLateReasonCode}
+              paymentLateReasonNote={initialPaymentLateReasonNote}
+              onChangePaymentLateReasonNote={setInitialPaymentLateReasonNote}
+              designatedReceiverStatus={designatedReceiverStatus}
+              onChangeDesignatedReceiverStatus={setDesignatedReceiverStatus}
             />
 
             <section className="invoice-panel">

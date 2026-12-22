@@ -1,5 +1,10 @@
 import { ApiError, apiRequest } from "./client.ts";
-import { isValidAuthUser, type AuthUser, type UserRole } from "../types/auth.ts";
+import {
+  isValidAuthUser,
+  type AuthUser,
+  type Stage17FeatureFlags,
+  type UserRole,
+} from "../types/auth.ts";
 
 export interface LoginCredentials {
   username: string;
@@ -9,6 +14,42 @@ export interface LoginCredentials {
 
 interface AuthUserPayload {
   user: unknown;
+  features?: unknown;
+}
+
+export interface AuthSessionResult {
+  user: AuthUser;
+  features: Stage17FeatureFlags;
+}
+
+export function getDefaultStage17Features(): Stage17FeatureFlags {
+  const colomboToday = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Colombo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  return {
+    stage17BusinessDatesEnabled: false,
+    stage17NonCashEnabled: false,
+    colomboToday,
+  };
+}
+
+function parseStage17Features(raw: unknown): Stage17FeatureFlags {
+  const defaults = getDefaultStage17Features();
+  if (!raw || typeof raw !== "object") {
+    return defaults;
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    stage17BusinessDatesEnabled: obj.stage17BusinessDatesEnabled === true,
+    stage17NonCashEnabled: obj.stage17NonCashEnabled === true,
+    colomboToday:
+      typeof obj.colomboToday === "string" && /^\d{4}-\d{2}-\d{2}$/.test(obj.colomboToday)
+        ? obj.colomboToday
+        : defaults.colomboToday,
+  };
 }
 
 interface LogoutPayload {
@@ -26,9 +67,9 @@ function assertValidAuthUser(rawUser: unknown): AuthUser {
   return rawUser;
 }
 
-export async function loginRequest(
+export async function loginWithSessionRequest(
   credentials: LoginCredentials
-): Promise<AuthUser> {
+): Promise<AuthSessionResult> {
   const data = await apiRequest<AuthUserPayload>("/api/auth/login", {
     method: "POST",
     body: {
@@ -39,25 +80,45 @@ export async function loginRequest(
     skipUnauthorizedHandler: true,
   });
 
-  return assertValidAuthUser(data.user);
+  return {
+    user: assertValidAuthUser(data.user),
+    features: parseStage17Features(data.features),
+  };
 }
 
-export async function getCurrentSessionRequest(
+export async function loginRequest(
+  credentials: LoginCredentials
+): Promise<AuthUser> {
+  const res = await loginWithSessionRequest(credentials);
+  return res.user;
+}
+
+export async function getCurrentSessionWithFeaturesRequest(
   signal?: AbortSignal
-): Promise<AuthUser | null> {
+): Promise<AuthSessionResult | null> {
   try {
     const data = await apiRequest<AuthUserPayload>("/api/auth/me", {
       method: "GET",
       signal,
       skipUnauthorizedHandler: true,
     });
-    return assertValidAuthUser(data.user);
+    return {
+      user: assertValidAuthUser(data.user),
+      features: parseStage17Features(data.features),
+    };
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       return null;
     }
     throw err;
   }
+}
+
+export async function getCurrentSessionRequest(
+  signal?: AbortSignal
+): Promise<AuthUser | null> {
+  const res = await getCurrentSessionWithFeaturesRequest(signal);
+  return res ? res.user : null;
 }
 
 export async function logoutRequest(): Promise<void> {

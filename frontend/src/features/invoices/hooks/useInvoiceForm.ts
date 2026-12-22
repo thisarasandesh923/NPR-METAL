@@ -29,6 +29,13 @@ import {
   parseExactDecimalScaled,
 } from "../../../utils/invoiceCalculator.ts";
 import type { InvoiceTotals } from "../../../types/invoice.ts";
+import {
+  validateBusinessDateClient,
+  type CashCustodyStatus,
+  type DateEntryMode,
+  type LateEntryReasonCode,
+  type Stage17PaymentMethod,
+} from "../../../utils/stage17.ts";
 import type { CustomerDraft } from "../components/CustomerDetailsSection.tsx";
 import type { InvoiceLineDraft } from "../components/MaterialItemsSection.tsx";
 
@@ -60,7 +67,7 @@ export function isFixedLoadMaterial(mat: MaterialCatalogItem | undefined): boole
 }
 
 export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
-  const { user } = useAuth();
+  const { user, features } = useAuth();
   const isOwner = user?.role === "OWNER";
   const replacesInvoiceId = options?.replacesInvoiceId;
 
@@ -96,6 +103,21 @@ export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
   const [transportFee, setTransportFee] = useState("0.00");
   const [cashReceived, setCashReceived] = useState("0.00");
   const [remarks, setRemarks] = useState("");
+
+  // Stage 17C: Business dates, non-cash bank verification & historical cash custody
+  const [saleDateEntryMode, setSaleDateEntryMode] = useState<DateEntryMode>("SAME_DAY");
+  const [actualSaleDate, setActualSaleDate] = useState<string>(features.colomboToday);
+  const [saleLateEntryReasonCode, setSaleLateEntryReasonCode] = useState<LateEntryReasonCode | "">("");
+  const [saleLateEntryReasonNote, setSaleLateEntryReasonNote] = useState("");
+
+  const [initialPaymentMethod, setInitialPaymentMethod] = useState<Stage17PaymentMethod>("CASH");
+  const [initialPaymentReference, setInitialPaymentReference] = useState("");
+  const [initialPaymentDateEntryMode, setInitialPaymentDateEntryMode] = useState<DateEntryMode>("SAME_DAY");
+  const [initialPaymentDate, setInitialPaymentDate] = useState<string>(features.colomboToday);
+  const [initialPaymentLateReasonCode, setInitialPaymentLateReasonCode] = useState<LateEntryReasonCode | "">("");
+  const [initialPaymentLateReasonNote, setInitialPaymentLateReasonNote] = useState("");
+  const [designatedReceiverStatus, setDesignatedReceiverStatus] = useState<CashCustodyStatus>("ACTOR_SELF");
+  const [pendingBankIntentId, setPendingBankIntentId] = useState<string | null>(null);
 
   const ACTIVE_INTENT_STORAGE_KEY = "npr.activeInvoiceClientIntentKey";
   const [idempotencyKey, setIdempotencyKey] = useState(() => {
@@ -403,6 +425,42 @@ export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
     {
   return "Cash received exceeds the maximum allowed amount.";
       }
+    if (features.stage17BusinessDatesEnabled) {
+      const saleDateErr = validateBusinessDateClient({
+        dateEntryMode: saleDateEntryMode,
+        businessDate: actualSaleDate,
+        lateEntryReasonCode: saleLateEntryReasonCode,
+        lateEntryReasonNote: saleLateEntryReasonNote,
+        isOwner,
+        colomboToday: features.colomboToday,
+      });
+      if (saleDateErr) {
+        return saleDateErr;
+      }
+    }
+    if (paidCents > 0n) {
+      if (features.stage17NonCashEnabled && initialPaymentMethod !== "CASH") {
+        if (initialPaymentReference.trim().length < 3) {
+          return "Bank slip or transfer reference (at least 3 characters) is required for non-cash payments.";
+        }
+      }
+      if (features.stage17BusinessDatesEnabled) {
+        const effectiveSaleDate =
+          saleDateEntryMode === "SAME_DAY" ? features.colomboToday : actualSaleDate;
+        const payDateErr = validateBusinessDateClient({
+          dateEntryMode: initialPaymentDateEntryMode,
+          businessDate: initialPaymentDate,
+          lateEntryReasonCode: initialPaymentLateReasonCode,
+          lateEntryReasonNote: initialPaymentLateReasonNote,
+          isOwner,
+          colomboToday: features.colomboToday,
+          minAllowedDate: effectiveSaleDate,
+        });
+        if (payDateErr) {
+          return payDateErr;
+        }
+      }
+    }
     return null;
   };
 
@@ -443,11 +501,55 @@ export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
         hasTransport: withTransport,
         transportFee: withTransport ? transportFee.trim() || "0.00" : "0.00",
         initialPaymentAmount: formatCentsAsDecimalStr(paidCents),
-        ...(Number(cashReceived.trim() || "0.00") > 0
+        ...(Number(cashReceived.trim() || "0.00") > 0 &&
+        (!features.stage17NonCashEnabled || initialPaymentMethod === "CASH")
           ? { initialCashTendered: cashReceived.trim() }
           : {}),
         ...(remarks.trim() ? { remarks: remarks.trim() } : {}),
         ...(replacesInvoiceId !== undefined ? { replacesInvoiceId } : {}),
+        ...(features.stage17BusinessDatesEnabled
+          ? {
+              saleDateEntryMode,
+              ...(saleDateEntryMode === "LATE_ENTRY"
+                ? {
+                    actualSaleDate,
+                    saleLateEntryReasonCode,
+                    ...(saleLateEntryReasonNote.trim()
+                      ? { saleLateEntryReasonNote: saleLateEntryReasonNote.trim() }
+                      : {}),
+                  }
+                : {}),
+              ...(paidCents > 0n
+                ? {
+                    initialPaymentDateEntryMode,
+                    ...(initialPaymentDateEntryMode === "LATE_ENTRY"
+                      ? {
+                          initialPaymentDate,
+                          initialPaymentLateReasonCode,
+                          ...(initialPaymentLateReasonNote.trim()
+                            ? {
+                                initialPaymentLateReasonNote:
+                                  initialPaymentLateReasonNote.trim(),
+                              }
+                            : {}),
+                        }
+                      : {}),
+                    ...(initialPaymentMethod === "CASH" &&
+                    initialPaymentDateEntryMode === "LATE_ENTRY"
+                      ? { designatedReceiverStatus }
+                      : {}),
+                  }
+                : {}),
+            }
+          : {}),
+        ...(features.stage17NonCashEnabled && paidCents > 0n
+          ? {
+              initialPaymentMethod,
+              ...(initialPaymentMethod !== "CASH"
+                ? { initialPaymentReference: initialPaymentReference.trim() }
+                : {}),
+            }
+          : {}),
         clientIntentKey: idempotencyKey,
       };
 
@@ -481,6 +583,7 @@ export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
       }
       setActiveIntent(null);
       setInspectedReadyIntent(null);
+      setPendingBankIntentId(res.pendingBankIntentId ?? null);
       setPersistedInvoice(res.invoice);
       void loadDiscovery();
       return res.invoice;
@@ -692,6 +795,7 @@ export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
       }
       setActiveIntent(null);
       setInspectedReadyIntent(null);
+      setPendingBankIntentId(res.pendingBankIntentId ?? null);
       setPersistedInvoice(res.invoice);
       void loadDiscovery();
     } catch (err) {
@@ -778,6 +882,18 @@ export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
     setTransportFee("0.00");
     setCashReceived("0.00");
     setRemarks("");
+    setSaleDateEntryMode("SAME_DAY");
+    setActualSaleDate(features.colomboToday);
+    setSaleLateEntryReasonCode("");
+    setSaleLateEntryReasonNote("");
+    setInitialPaymentMethod("CASH");
+    setInitialPaymentReference("");
+    setInitialPaymentDateEntryMode("SAME_DAY");
+    setInitialPaymentDate(features.colomboToday);
+    setInitialPaymentLateReasonCode("");
+    setInitialPaymentLateReasonNote("");
+    setDesignatedReceiverStatus("ACTOR_SELF");
+    setPendingBankIntentId(null);
     setPersistedInvoice(null);
     setSubmitError(null);
     setActiveIntent(null);
@@ -842,6 +958,30 @@ export function useInvoiceForm(options?: { replacesInvoiceId?: number }) {
     handleChangeCashReceived,
     remarks,
     handleChangeRemarks,
+    features,
+    saleDateEntryMode,
+    setSaleDateEntryMode,
+    actualSaleDate,
+    setActualSaleDate,
+    saleLateEntryReasonCode,
+    setSaleLateEntryReasonCode,
+    saleLateEntryReasonNote,
+    setSaleLateEntryReasonNote,
+    initialPaymentMethod,
+    setInitialPaymentMethod,
+    initialPaymentReference,
+    setInitialPaymentReference,
+    initialPaymentDateEntryMode,
+    setInitialPaymentDateEntryMode,
+    initialPaymentDate,
+    setInitialPaymentDate,
+    initialPaymentLateReasonCode,
+    setInitialPaymentLateReasonCode,
+    initialPaymentLateReasonNote,
+    setInitialPaymentLateReasonNote,
+    designatedReceiverStatus,
+    setDesignatedReceiverStatus,
+    pendingBankIntentId,
     totals,
     isSubmitting,
     submitError,

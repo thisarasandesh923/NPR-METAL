@@ -349,6 +349,114 @@ export interface Translations {
   installAppChromeEdge: string;
   installAppAndroid: string;
   installAppIos: string;
+  // Stage 17C: Business Dates, Non-Cash Bank Verification & Custody
+  dateModeToday: string;
+  dateModePreviousDate: string;
+  actualSaleDateLabel: string;
+  actualPaymentDateLabel: string;
+  actualBusinessDateLabel: string;
+  expenseOccurrenceDateLabel: string;
+  expenseActualPaidDateLabel: string;
+  expensePaidFromCustodyLabel: string;
+  custodyCashierDrawer: string;
+  custodyOwnerSafe: string;
+  businessDateSystemTimestampHint: string;
+  cashierSevenDayLimitHint: string;
+  ownerHistoricalDateHint: string;
+  lateEntryReasonLabel: string;
+  selectLateEntryReason: string;
+  lateReasonPowerCut: string;
+  lateReasonInternetDown: string;
+  lateReasonMobileFieldIssue: string;
+  lateReasonBankSlipLate: string;
+  lateReasonDelayedManual: string;
+  lateReasonForgotSameDay: string;
+  lateReasonSystemMaintenance: string;
+  lateReasonOther: string;
+  lateEntryExplanationRequired: string;
+  lateEntryExplanationOptional: string;
+  lateEntryOtherPlaceholder: string;
+  lateEntryNotePlaceholder: string;
+  paymentMethodLabel: string;
+  paymentMethodCash: string;
+  paymentMethodBankDeposit: string;
+  paymentMethodBankTransfer: string;
+  externalReferenceLabel: string;
+  externalReferencePlaceholder: string;
+  externalReferenceRequiredHint: string;
+  pendingBankVerificationBadge: string;
+  pendingBankVerificationNotice: string;
+  pendingBankSubmittedTitle: string;
+  pendingBankSubmittedBody: string;
+  cashCustodyLabel: string;
+  custodyActorSelf: string;
+  custodyPendingOwnerVerification: string;
+  custodyUnknownHistorical: string;
+  custodyDesignatedUser: string;
+  historicalCashCustodyHint: string;
+  staleAllocationNotice: string;
+  // Stage 17D: Owner Bank Verifications & Historical Recovery Centre
+  navBankVerifications: string;
+  navHistoricalRecovery: string;
+  navCashAccountability: string;
+  ownerBankQueueEyebrow: string;
+  ownerBankQueueTitle: string;
+  ownerBankQueueSubtitle: string;
+  refreshQueueBtn: string;
+  loadingPendingBankQueue: string;
+  emptyPendingBankQueueTitle: string;
+  emptyPendingBankQueueSubtitle: string;
+  customerLabel: string;
+  submittedByCashierLabel: string;
+  recordedTimestampLabel: string;
+  allocatedInvoicesLabel: string;
+  verifyAndCommitBtn: string;
+  rejectBankPaymentBtn: string;
+  processingLabel: string;
+  bankVerifySuccessNotice: string;
+  bankRejectSuccessNotice: string;
+  bankStaleAllocationNotice: string;
+  bankRejectReasonMinError: string;
+  bankRejectReasonLabel: string;
+  bankRejectReasonPlaceholder: string;
+  cancelBtn: string;
+  confirmRejectBtn: string;
+  historicalRecoveryEyebrow: string;
+  historicalRecoveryTitle: string;
+  historicalRecoverySubtitle: string;
+  historicalImmutabilityNotice: string;
+  historicalEntityTypeFilter: string;
+  allEntityTypesOption: string;
+  historicalSearchLabel: string;
+  historicalSearchPlaceholder: string;
+  onlyUnverifiedFilter: string;
+  selectCol: string;
+  recordCol: string;
+  recordedVsEffectiveCol: string;
+  methodAndCustodyCol: string;
+  remarksEvidenceCol: string;
+  amountCol: string;
+  provenanceCol: string;
+  loadingHistoricalRecords: string;
+  noHistoricalRecordsFound: string;
+  systemRecordedLabel: string;
+  inferredDateLabel: string;
+  effectiveDateLabel: string;
+  viewRevisionHistoryBtn: string;
+  stagedAttributionBatchTitle: string;
+  clearStagedBtn: string;
+  attributionStatusLabel: string;
+  historicalReasonCodeLabel: string;
+  ownerReviewNoteLabel: string;
+  ownerReviewNotePlaceholder: string;
+  previewReconciliationTitle: string;
+  previewReconcileBtn: string;
+  confirmCommitAttributionBtn: string;
+  historicalSelectOneError: string;
+  historicalReviewNoteMinError: string;
+  historicalCommitSuccessPrefix: string;
+  historicalItemsLabel: string;
+  noAttributionRevisionsYet: string;
 }
 
 export const translations: Record<Language, Translations> = {
@@ -700,6 +808,114 @@ export const translations: Record<Language, Translations> = {
     installAppChromeEdge: "Windows Chrome / Edge: Click the Install icon in the address bar (or Menu -> Apps / Cast, save, and share -> Install NPR Metal Crusher).",
     installAppAndroid: "Android Chrome: Tap the browser menu (⋮) and choose Add to Home screen or Install app.",
     installAppIos: "iPhone / iPad Safari: Tap the Share button and choose Add to Home Screen.",
+    // Stage 17C: Business Dates, Non-Cash Bank Verification & Custody
+    dateModeToday: "Today",
+    dateModePreviousDate: "Previous Date",
+    actualSaleDateLabel: "Actual Sale Date",
+    actualPaymentDateLabel: "Actual Payment Date",
+    actualBusinessDateLabel: "Actual Transaction Date",
+    expenseOccurrenceDateLabel: "Expense Occurrence Date",
+    expenseActualPaidDateLabel: "Actual Paid Date",
+    expensePaidFromCustodyLabel: "Paid From Custody",
+    custodyCashierDrawer: "Cashier Drawer",
+    custodyOwnerSafe: "Owner Safe",
+    businessDateSystemTimestampHint: "Actual business date is recorded separately from the immutable system entry timestamp.",
+    cashierSevenDayLimitHint: "Cashiers can backdate up to 7 calendar days (Sri Lanka time). Older entries require Owner entry.",
+    ownerHistoricalDateHint: "Owner historical entry allowed up to today (Sri Lanka time).",
+    lateEntryReasonLabel: "Late-Entry Reason",
+    selectLateEntryReason: "Select a reason...",
+    lateReasonPowerCut: "Power Cut",
+    lateReasonInternetDown: "Internet Down",
+    lateReasonMobileFieldIssue: "Mobile / Field Issue",
+    lateReasonBankSlipLate: "Bank Slip Received Late",
+    lateReasonDelayedManual: "Delayed Manual Records",
+    lateReasonForgotSameDay: "Forgot Same-Day Entry",
+    lateReasonSystemMaintenance: "System Maintenance",
+    lateReasonOther: "Other",
+    lateEntryExplanationRequired: "Explanation (required for Other, min 5 characters)",
+    lateEntryExplanationOptional: "Explanation (optional)",
+    lateEntryOtherPlaceholder: "Explain why this entry was recorded after the transaction date...",
+    lateEntryNotePlaceholder: "Optional context for late entry...",
+    paymentMethodLabel: "Payment Method",
+    paymentMethodCash: "Cash",
+    paymentMethodBankDeposit: "Bank Deposit",
+    paymentMethodBankTransfer: "Bank Transfer",
+    externalReferenceLabel: "Bank Slip / Transfer Reference",
+    externalReferencePlaceholder: "e.g. BOC-SLIP-1001 or CEFTS-778899",
+    externalReferenceRequiredHint: "Required (minimum 3 characters) for bank deposits and transfers.",
+    pendingBankVerificationBadge: "Pending Owner Verification",
+    pendingBankVerificationNotice: "Bank payments entered by a Cashier require Owner verification before reducing customer balance or issuing a confirmed payment receipt.",
+    pendingBankSubmittedTitle: "Submitted for Owner Bank Verification",
+    pendingBankSubmittedBody: "This bank payment has been recorded as pending verification. Customer outstanding balance has NOT been reduced and no confirmed payment receipt was issued yet.",
+    cashCustodyLabel: "Historical Cash Receiver",
+    custodyActorSelf: "I physically received this cash",
+    custodyPendingOwnerVerification: "Owner / Pending Custody Verification",
+    custodyUnknownHistorical: "Unknown Historical Receiver",
+    custodyDesignatedUser: "Another Staff Member (Owner Attribution)",
+    historicalCashCustodyHint: "Never attribute Owner-collected historical cash to the recording Cashier unless you physically received it.",
+    staleAllocationNotice: "Invoice balances changed before submission/verification. Please review updated balances and supersede or recreate the payment intent.",
+    // Stage 17D: Owner Bank Verifications & Historical Recovery Centre
+    navBankVerifications: "Bank Verifications",
+    navHistoricalRecovery: "Historical Recovery",
+    navCashAccountability: "Cash Accountability",
+    ownerBankQueueEyebrow: "Owner Financial Control",
+    ownerBankQueueTitle: "Pending Bank Verifications",
+    ownerBankQueueSubtitle: "Review Cashier-entered bank deposits and transfers before reducing customer balances or issuing confirmed receipts.",
+    refreshQueueBtn: "Refresh Queue",
+    loadingPendingBankQueue: "Loading pending bank verifications...",
+    emptyPendingBankQueueTitle: "No Pending Bank Verifications",
+    emptyPendingBankQueueSubtitle: "All Cashier-submitted bank deposits and transfers have been verified or rejected.",
+    customerLabel: "Customer",
+    submittedByCashierLabel: "Submitted By",
+    recordedTimestampLabel: "System Recorded",
+    allocatedInvoicesLabel: "Allocated Invoices",
+    verifyAndCommitBtn: "Verify & Commit",
+    rejectBankPaymentBtn: "Reject",
+    processingLabel: "Processing...",
+    bankVerifySuccessNotice: "Bank payment verified and committed",
+    bankRejectSuccessNotice: "Bank payment rejected. Customer balance remains unchanged.",
+    bankStaleAllocationNotice: "Invoice balances changed before verification (STALE_ALLOCATION_REVALIDATION_REQUIRED). Reject this pending intent and recreate with updated balances.",
+    bankRejectReasonMinError: "Rejection reason must be at least 5 characters.",
+    bankRejectReasonLabel: "Rejection Reason",
+    bankRejectReasonPlaceholder: "Explain why this bank payment was not verified (e.g. not reflected in statement)...",
+    cancelBtn: "Cancel",
+    confirmRejectBtn: "Confirm Rejection",
+    historicalRecoveryEyebrow: "Owner Audit & Provenance",
+    historicalRecoveryTitle: "Historical Data Recovery Centre",
+    historicalRecoverySubtitle: "Review and attribute historical business dates, payment methods, and cash custody without mutating original records.",
+    historicalImmutabilityNotice: "Original invoice numbers, receipt numbers, recorded timestamps, monetary values, and customer balances remain permanently immutable. Remarks are shown as review evidence only.",
+    historicalEntityTypeFilter: "Filter by entity type",
+    allEntityTypesOption: "All Entity Types",
+    historicalSearchLabel: "Search historical records",
+    historicalSearchPlaceholder: "Search invoice/receipt/expense number, customer, or remarks...",
+    onlyUnverifiedFilter: "Unattributed Only",
+    selectCol: "Select",
+    recordCol: "Record",
+    recordedVsEffectiveCol: "Recorded vs Effective Date",
+    methodAndCustodyCol: "Method & Custody",
+    remarksEvidenceCol: "Remarks (Evidence Only)",
+    amountCol: "Amount",
+    provenanceCol: "Provenance",
+    loadingHistoricalRecords: "Loading historical records...",
+    noHistoricalRecordsFound: "No matching historical records found.",
+    systemRecordedLabel: "System",
+    inferredDateLabel: "Inferred",
+    effectiveDateLabel: "Effective",
+    viewRevisionHistoryBtn: "Revision History",
+    stagedAttributionBatchTitle: "Staged Attribution Batch",
+    clearStagedBtn: "Clear Selection",
+    attributionStatusLabel: "Attribution Status",
+    historicalReasonCodeLabel: "Reason Code",
+    ownerReviewNoteLabel: "Owner Review Note (min 10 chars)",
+    ownerReviewNotePlaceholder: "Document physical ledger/bank slip evidence for this attribution...",
+    previewReconciliationTitle: "Pre-Commit Monetary Reconciliation (Zero-Delta Verified)",
+    previewReconcileBtn: "Preview & Reconcile",
+    confirmCommitAttributionBtn: "Confirm & Commit Batch",
+    historicalSelectOneError: "Select at least one record to attribute.",
+    historicalReviewNoteMinError: "Owner review note must be at least 10 characters.",
+    historicalCommitSuccessPrefix: "Committed attribution batch",
+    historicalItemsLabel: "item(s)",
+    noAttributionRevisionsYet: "No Owner attribution revisions recorded for this item yet.",
   },
 
   si: {
@@ -1050,5 +1266,113 @@ export const translations: Record<Language, Translations> = {
     installAppChromeEdge: "Windows Chrome / Edge: ලිපින තීරුවේ ඇති Install අයිකනය ක්ලික් කරන්න (හෝ Menu -> Apps -> Install NPR Metal Crusher).",
     installAppAndroid: "Android Chrome: බ්‍රවුසර් මෙනුව (⋮) ඔබා Install app හෝ Add to Home screen තෝරන්න.",
     installAppIos: "iPhone / iPad Safari: Share බොත්තම ඔබා Add to Home Screen තෝරන්න.",
+    // Stage 17C: Business Dates, Non-Cash Bank Verification & Custody
+    dateModeToday: "අද දිනය",
+    dateModePreviousDate: "පෙර දිනයක්",
+    actualSaleDateLabel: "සැබෑ විකුණුම් දිනය",
+    actualPaymentDateLabel: "සැබෑ ගෙවීම් දිනය",
+    actualBusinessDateLabel: "සැබෑ ගනුදෙනු දිනය",
+    expenseOccurrenceDateLabel: "වියදම් සිදු වූ දිනය",
+    expenseActualPaidDateLabel: "සැබෑ ගෙවූ දිනය",
+    expensePaidFromCustodyLabel: "ගෙවූ මුදල් මූලාශ්‍රය",
+    custodyCashierDrawer: "කැෂියර් ලාච්චුව",
+    custodyOwnerSafe: "හිමිකරුගේ සේප්පුව",
+    businessDateSystemTimestampHint: "සැබෑ ව්‍යාපාරික දිනය පද්ධති ඇතුළත් කිරීමේ වේලාවෙන් වෙන්ව සටහන් වේ.",
+    cashierSevenDayLimitHint: "කැෂියර්වරුන්ට දින 7ක් දක්වා පමණක් පසුගිය දින ඇතුළත් කළ හැක. ඊට පැරණි දින සඳහා හිමිකරු අවශ්‍ය වේ.",
+    ownerHistoricalDateHint: "හිමිකරුට අද දිනය දක්වා ඕනෑම පැරණි දිනයක් ඇතුළත් කළ හැක.",
+    lateEntryReasonLabel: "ප්‍රමාද වී ඇතුළත් කිරීමට හේතුව",
+    selectLateEntryReason: "හේතුවක් තෝරන්න...",
+    lateReasonPowerCut: "විදුලි බිඳවැටීම",
+    lateReasonInternetDown: "අන්තර්ජාල බිඳවැටීම",
+    lateReasonMobileFieldIssue: "ජංගම / ක්ෂේත්‍ර ගැටලුව",
+    lateReasonBankSlipLate: "බැංකු රිසිට්පත ප්‍රමාද වී ලැබීම",
+    lateReasonDelayedManual: "ලිඛිත සටහන් ප්‍රමාද වීම",
+    lateReasonForgotSameDay: "එදිනම ඇතුළත් කිරීමට අමතක වීම",
+    lateReasonSystemMaintenance: "පද්ධති නඩත්තුව",
+    lateReasonOther: "වෙනත්",
+    lateEntryExplanationRequired: "පැහැදිලි කිරීම (වෙනත් සඳහා අවම අකුරු 5ක් අවශ්‍යයි)",
+    lateEntryExplanationOptional: "පැහැදිලි කිරීම (අත්‍යවශ්‍ය නොවේ)",
+    lateEntryOtherPlaceholder: "ප්‍රමාද වී ඇතුළත් කිරීමට හේතුව පැහැදිලි කරන්න...",
+    lateEntryNotePlaceholder: "අමතර සටහනක් (අත්‍යවශ්‍ය නොවේ)...",
+    paymentMethodLabel: "ගෙවීම් ක්‍රමය",
+    paymentMethodCash: "මුදල් (Cash)",
+    paymentMethodBankDeposit: "බැංකු තැන්පතු",
+    paymentMethodBankTransfer: "බැංකු හුවමාරු",
+    externalReferenceLabel: "බැංකු රිසිට් / හුවමාරු යොමු අංකය",
+    externalReferencePlaceholder: "උදා: BOC-SLIP-1001 හෝ CEFTS-778899",
+    externalReferenceRequiredHint: "බැංකු තැන්පතු සහ හුවමාරු සඳහා අවම අකුරු 3ක යොමු අංකයක් අවශ්‍ය වේ.",
+    pendingBankVerificationBadge: "හිමිකරුගේ තහවුරු කිරීම අපේක්ෂිතයි",
+    pendingBankVerificationNotice: "කැෂියර්වරයෙකු ඇතුළත් කරන බැංකු ගෙවීම් හිමිකරු තහවුරු කරන තෙක් පාරිභෝගික ශේෂය අඩු නොවන අතර ස්ථිර රිසිට්පතක් නිකුත් නොවේ.",
+    pendingBankSubmittedTitle: "හිමිකරුගේ බැංකු තහවුරු කිරීම සඳහා යොමු කරන ලදී",
+    pendingBankSubmittedBody: "මෙම බැංකු ගෙවීම තහවුරු කිරීම සඳහා සටහන් විය. පාරිභෝගික ශේෂය තවම අඩු කර නොමැති අතර ස්ථිර රිසිට්පතක් නිකුත් නොවීය.",
+    cashCustodyLabel: "මුදල් භාරගත් පුද්ගලයා",
+    custodyActorSelf: "මෙම මුදල් මා විසින් භාරගන්නා ලදී",
+    custodyPendingOwnerVerification: "හිමිකරු / භාරකාරත්ව තහවුරු කිරීම අපේක්ෂිතයි",
+    custodyUnknownHistorical: "නොදන්නා පැරණි භාරකරුවෙකි",
+    custodyDesignatedUser: "වෙනත් කාර්ය මණ්ඩල සාමාජිකයෙක්",
+    historicalCashCustodyHint: "ඔබ භෞතිකව මුදල් භාර නොගත්තේ නම්, පැරණි මුදල් ඔබේ නමට සටහන් නොකරන්න.",
+    staleAllocationNotice: "බිල්පත් ශේෂයන් වෙනස් වී ඇත. නව ශේෂයන් පරීක්ෂා කර ගෙවීම් අභිප්‍රාය නැවත සකසන්න.",
+    // Stage 17D: Owner Bank Verifications & Historical Recovery Centre
+    navBankVerifications: "බැංකු තහවුරු කිරීම්",
+    navHistoricalRecovery: "පැරණි දත්ත ප්‍රතිසාධනය",
+    navCashAccountability: "මුදල් වගවීම සහ සැසඳීම",
+    ownerBankQueueEyebrow: "හිමිකරුගේ මූල්‍ය පාලනය",
+    ownerBankQueueTitle: "අපේක්ෂිත බැංකු තහවුරු කිරීම්",
+    ownerBankQueueSubtitle: "පාරිභෝගික ශේෂ අඩු කිරීමට හෝ ස්ථිර රිසිට්පත් නිකුත් කිරීමට පෙර කැෂියර් ඇතුළත් කළ බැංකු ගෙවීම් පරීක්ෂා කරන්න.",
+    refreshQueueBtn: "නැවුම් කරන්න",
+    loadingPendingBankQueue: "අපේක්ෂිත බැංකු ගෙවීම් පූරණය වෙමින් පවතී...",
+    emptyPendingBankQueueTitle: "අපේක්ෂිත බැංකු ගෙවීම් නොමැත",
+    emptyPendingBankQueueSubtitle: "සියලුම බැංකු තැන්පතු සහ හුවමාරු තහවුරු කර හෝ ප්‍රතික්ෂේප කර ඇත.",
+    customerLabel: "පාරිභෝගිකයා",
+    submittedByCashierLabel: "ඇතුළත් කළ කැෂියර්",
+    recordedTimestampLabel: "පද්ධති වේලාව",
+    allocatedInvoicesLabel: "වෙන් කළ බිල්පත්",
+    verifyAndCommitBtn: "තහවුරු කර අනුමත කරන්න",
+    rejectBankPaymentBtn: "ප්‍රතික්ෂේප කරන්න",
+    processingLabel: "සැකසෙමින් පවතී...",
+    bankVerifySuccessNotice: "බැංකු ගෙවීම තහවුරු කර ස්ථිර කරන ලදී",
+    bankRejectSuccessNotice: "බැංකු ගෙවීම ප්‍රතික්ෂේප කරන ලදී. පාරිභෝගික ශේෂය නොවෙනස්ව පවතී.",
+    bankStaleAllocationNotice: "තහවුරු කිරීමට පෙර බිල්පත් ශේෂය වෙනස් වී ඇත. මෙම ගෙවීම ප්‍රතික්ෂේප කර නව ශේෂය අනුව නැවත ඇතුළත් කරන්න.",
+    bankRejectReasonMinError: "ප්‍රතික්ෂේප කිරීමට හේතුව අවම අකුරු 5ක් විය යුතුය.",
+    bankRejectReasonLabel: "ප්‍රතික්ෂේප කිරීමේ හේතුව",
+    bankRejectReasonPlaceholder: "බැංකු ගෙවීම තහවුරු නොකළ හේතුව සඳහන් කරන්න...",
+    cancelBtn: "අවලංගු කරන්න",
+    confirmRejectBtn: "ප්‍රතික්ෂේප කිරීම තහවුරු කරන්න",
+    historicalRecoveryEyebrow: "හිමිකරුගේ විගණන පාලනය",
+    historicalRecoveryTitle: "පැරණි දත්ත ප්‍රතිසාධන මධ්‍යස්ථානය",
+    historicalRecoverySubtitle: "මුල් බිල්පත් හා ගෙවීම් වෙනස් නොකර පැරණි ව්‍යාපාරික දින, ගෙවීම් ක්‍රම සහ මුදල් භාරකාරත්වය තහවුරු කරන්න.",
+    historicalImmutabilityNotice: "මුල් බිල්පත් අංක, රිසිට් අංක, පද්ධති වේලාවන්, මුදල් ප්‍රමාණ සහ පාරිභෝගික ශේෂයන් ස්ථිරවම නොවෙනස්ව පවතී.",
+    historicalEntityTypeFilter: "වර්ගය අනුව පෙරන්න",
+    allEntityTypesOption: "සියලුම වර්ග",
+    historicalSearchLabel: "පැරණි වාර්තා සොයන්න",
+    historicalSearchPlaceholder: "අංකය, පාරිභෝගිකයා හෝ සටහන් සොයන්න...",
+    onlyUnverifiedFilter: "තහවුරු නොකළ පමණි",
+    selectCol: "තෝරන්න",
+    recordCol: "වාර්තාව",
+    recordedVsEffectiveCol: "පද්ධති හා සැබෑ දිනය",
+    methodAndCustodyCol: "ක්‍රමය සහ භාරකාරත්වය",
+    remarksEvidenceCol: "සටහන් (සාක්ෂි පමණි)",
+    amountCol: "මුදල",
+    provenanceCol: "මූලාශ්‍ර ඉතිහාසය",
+    loadingHistoricalRecords: "පැරණි වාර්තා පූරණය වෙමින් පවතී...",
+    noHistoricalRecordsFound: "ගැළපෙන පැරණි වාර්තා හමු නොවීය.",
+    systemRecordedLabel: "පද්ධති",
+    inferredDateLabel: "අනුමාන",
+    effectiveDateLabel: "සැබෑ දිනය",
+    viewRevisionHistoryBtn: "සංශෝධන ඉතිහාසය",
+    stagedAttributionBatchTitle: "තෝරාගත් සංශෝධන කණ්ඩායම",
+    clearStagedBtn: "තේරීම ඉවත් කරන්න",
+    attributionStatusLabel: "තහවුරු කිරීමේ තත්ත්වය",
+    historicalReasonCodeLabel: "හේතු කේතය",
+    ownerReviewNoteLabel: "හිමිකරුගේ සමාලෝචන සටහන (අවම අකුරු 10)",
+    ownerReviewNotePlaceholder: "ලිඛිත පොත් හෝ බැංකු රිසිට් සාක්ෂි සඳහන් කරන්න...",
+    previewReconciliationTitle: "පූර්ව-තහවුරු මූල්‍ය සැසඳුම (ශුන්‍ය වෙනස තහවුරුයි)",
+    previewReconcileBtn: "පෙරදසුන සහ සැසඳුම",
+    confirmCommitAttributionBtn: "තහවුරු කර සුරකින්න",
+    historicalSelectOneError: "අවම වශයෙන් එක් වාර්තාවක්වත් තෝරන්න.",
+    historicalReviewNoteMinError: "හිමිකරුගේ සටහන අවම අකුරු 10ක් විය යුතුය.",
+    historicalCommitSuccessPrefix: "සංශෝධන කණ්ඩායම සුරකින ලදී:",
+    historicalItemsLabel: "වාර්තා",
+    noAttributionRevisionsYet: "මෙම වාර්තාව සඳහා තවම සංශෝධන ඉතිහාසයක් නොමැත.",
   },
 };

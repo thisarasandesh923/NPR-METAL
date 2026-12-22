@@ -12,6 +12,9 @@ const OWNER_ONLY_SCREENS = new Set<AppScreen>([
   "approvals",
   "workers-machines",
   "cashier-admin",
+  "bank-verifications",
+  "historical-recovery",
+  "cash-accountability",
 ]);
 
 const CASHIER_ONLY_SCREENS = new Set<AppScreen>([
@@ -149,6 +152,21 @@ export function getNavItemsForRole(role: UserRole): RoleNavItem[] {
         label: "Approvals Queue",
         icon: "check",
         screen: "approvals",
+      },
+      {
+        label: "Bank Verifications",
+        icon: "payments",
+        screen: "bank-verifications",
+      },
+      {
+        label: "Historical Recovery",
+        icon: "history",
+        screen: "historical-recovery",
+      },
+      {
+        label: "Cash Accountability",
+        icon: "balance",
+        screen: "cash-accountability",
       },
       {
         label: "Price Management",

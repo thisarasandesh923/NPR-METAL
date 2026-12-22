@@ -38,6 +38,7 @@ import {
 } from "./DateRangeFilterBar.tsx";
 import { FinancialCharts } from "./FinancialCharts.tsx";
 import { FinancialSummaryCard } from "./FinancialSummaryCard.tsx";
+import { Stage17OwnerFinancialView } from "./Stage17OwnerFinancialView.tsx";
 import {
   TransactionDrillDown,
   type DrillDownTopic,
@@ -45,6 +46,7 @@ import {
 
 interface OwnerDashboardProps {
   user: AuthUser;
+  stage17Enabled?: boolean;
   onOpenHistory: () => void;
   onSelectInvoice: (invoiceId: number) => void;
   onNavigate?: (screen: AppScreen) => void;
@@ -54,6 +56,7 @@ type ReportTab = "overview" | "financial" | "operations";
 
 export function OwnerDashboard({
   user,
+  stage17Enabled = false,
   onOpenHistory,
   onSelectInvoice,
   onNavigate,
@@ -358,6 +361,15 @@ export function OwnerDashboard({
         asOfDate={financial?.period?.asOfDate}
       />
 
+      {stage17Enabled ? (
+        <Stage17OwnerFinancialView
+          filter={periodFilter}
+          onNavigate={onNavigate}
+          onExport={(type, fmt) => void handleExport(type, fmt)}
+          exportingKey={exportingKey}
+        />
+      ) : (
+        <>
       {/* Primary Stage 04 Financial Overview (5 Clickable Cards) */}
       <section aria-label="Financial overview">
         {financialError && (
@@ -1059,6 +1071,8 @@ export function OwnerDashboard({
               </>
             )}
           </section>
+        </>
+      )}
         </>
       )}
     </div>

@@ -18,6 +18,18 @@ const manualAllocationItemSchema = z.object({
   amount: moneyStringSchema,
 });
 
+const dateEntryModeSchema = z.enum(["SAME_DAY", "LATE_ENTRY"]);
+const stage17PaymentFieldsShape = {
+  paymentDateEntryMode: dateEntryModeSchema.optional(),
+  actualPaymentDate: z.string().trim().max(20).nullable().optional(),
+  paymentMethod: z.string().trim().max(30).optional(),
+  externalReference: z.string().trim().max(120).nullable().optional(),
+  lateEntryReasonCode: z.string().trim().max(40).nullable().optional(),
+  lateEntryReasonNote: z.string().trim().max(300).nullable().optional(),
+  designatedReceiverStatus: z.string().trim().max(40).optional(),
+  designatedReceiverUserId: z.string().uuid().nullable().optional(),
+};
+
 const previewSchema = z.object({
   customerId: z.number().int().positive(),
   allocationMode: allocationModeSchema,
@@ -25,6 +37,7 @@ const previewSchema = z.object({
   cashTendered: moneyStringSchema.nullable().optional(),
   manualAllocations: z.array(manualAllocationItemSchema).min(1).max(50).optional(),
   singleInvoiceId: z.number().int().positive().optional(),
+  ...stage17PaymentFieldsShape,
 });
 
 const createIntentSchema = previewSchema.extend({
@@ -40,6 +53,7 @@ const updateIntentSchema = z.object({
   singleInvoiceId: z.number().int().positive().optional(),
   confirmReady: z.boolean().optional(),
   acknowledgeConcurrentReadyIntent: z.boolean().optional(),
+  ...stage17PaymentFieldsShape,
 });
 
 const submitIntentSchema = z.object({
@@ -120,9 +134,9 @@ export class PaymentIntentsController {
     next: NextFunction
   ): Promise<void> => {
     try {
-      getActorContext(req);
+      const actor = getActorContext(req);
       const input = parseZodBody(previewSchema, req.body);
-      const data = await this.service.previewAllocation(input);
+      const data = await this.service.previewAllocation(input, actor);
       res.status(200).json({ success: true, data });
     } catch (err) {
       next(err);

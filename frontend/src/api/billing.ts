@@ -296,12 +296,14 @@ export async function submitPaymentIntent(
 ): Promise<{
   replayed: boolean;
   intent: import("../types/billing.ts").PaymentIntentDto;
-  receipt: import("../types/billing.ts").CombinedCollectionReceiptDto;
+  receipt: import("../types/billing.ts").CombinedCollectionReceiptDto | null;
+  pendingBankVerification?: boolean;
 }> {
   return apiRequest<{
     replayed: boolean;
     intent: import("../types/billing.ts").PaymentIntentDto;
-    receipt: import("../types/billing.ts").CombinedCollectionReceiptDto;
+    receipt: import("../types/billing.ts").CombinedCollectionReceiptDto | null;
+    pendingBankVerification?: boolean;
   }>(`/api/payment-intents/${encodeURIComponent(intentId)}/submit`, {
     method: "POST",
     body: input,
@@ -437,11 +439,13 @@ export async function submitInvoiceIntent(
   replayed: boolean;
   intent: import("../types/billing.ts").InvoiceIssuanceIntentDto;
   invoice: import("../types/billing.ts").InvoiceDetail;
+  pendingBankIntentId?: string;
 }> {
   return apiRequest<{
     replayed: boolean;
     intent: import("../types/billing.ts").InvoiceIssuanceIntentDto;
     invoice: import("../types/billing.ts").InvoiceDetail;
+    pendingBankIntentId?: string;
   }>(`/api/invoice-intents/${encodeURIComponent(intentId)}/submit`, {
     method: "POST",
     body: input,

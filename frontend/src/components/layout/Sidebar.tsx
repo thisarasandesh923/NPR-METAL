@@ -1,6 +1,10 @@
 import { Icon } from "../ui/Icon.tsx";
 import { getNavItemsForRole } from "../../features/auth/authNavigation.ts";
 import { useLanguage } from "../../i18n/LanguageContext.tsx";
+import {
+  ChristmasGreetingBadge,
+  ChristmasLogoBadge,
+} from "../../features/seasonal/ChristmasEffects.tsx";
 import type { Translations } from "../../i18n/translations.ts";
 import type { AppScreen, AuthUser } from "../../types/auth.ts";
 
@@ -29,6 +33,9 @@ const SCREEN_NAV_KEYS: Record<AppScreen, keyof Translations> = {
   payroll: "navPayroll",
   "invoice-detail": "invoiceDetailTitle",
   "cashier-admin": "cashierAdminTitle",
+  "bank-verifications": "navBankVerifications",
+  "historical-recovery": "navHistoricalRecovery",
+  "cash-accountability": "navCashAccountability",
 };
 
 function getInitials(fullName: string): string {
@@ -73,11 +80,13 @@ export function Sidebar({
         }`}
       >
         <div className="flex h-[92px] items-center gap-3 border-b border-white/10 px-6">
-          <img
-            src="/icon-192.png"
-            alt="NPR Metal Crusher"
-            className="h-11 w-11 shrink-0 rounded-xl object-cover shadow-sm"
-          />
+          <ChristmasLogoBadge>
+            <img
+              src="/icon-192.png"
+              alt="NPR Metal Crusher"
+              className="h-11 w-11 shrink-0 rounded-xl object-cover shadow-sm"
+            />
+          </ChristmasLogoBadge>
           <div>
             <p className="text-[19px] font-extrabold tracking-[0.02em]">
               NPR <span className="text-[#f58220]">METAL</span>
@@ -94,6 +103,9 @@ export function Sidebar({
           >
             <Icon name="close" className="h-5 w-5" />
           </button>
+        </div>
+        <div className="pt-2">
+          <ChristmasGreetingBadge variant="sidebar" />
         </div>
 
         <nav className="flex-1 overflow-y-auto px-4 py-7" aria-label="Primary Navigation">

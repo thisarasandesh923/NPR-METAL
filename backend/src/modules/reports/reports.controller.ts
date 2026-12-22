@@ -4,12 +4,28 @@ import { ValidationError } from "../../errors/appError.js";
 import type { ExportFormat } from "../../utils/exports.js";
 import type { GeneralReportExportType } from "./reports.exports.js";
 import type { ReportsService } from "./reports.service.js";
+import type { Stage17DrillDownTopic } from "./stage17-financial-report.repository.js";
+
+const STAGE17_DRILLDOWN_TOPICS = new Set<Stage17DrillDownTopic>([
+  "sales",
+  "receipts",
+  "pending_bank",
+  "outstanding",
+  "expenses",
+  "cash_flow",
+  "worker_advances",
+  "salary_payments",
+  "refunds",
+  "late_entries",
+  "cash_custody",
+]);
 
 const rangeSchema = z.object({
   preset: z.string().trim().optional(),
   date: z.string().trim().optional(),
   dateFrom: z.string().trim().optional(),
   dateTo: z.string().trim().optional(),
+  dateFilterMode: z.enum(["effective", "recorded"]).optional(),
   page: z.coerce.number().int().min(1).optional(),
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
 });
@@ -112,6 +128,57 @@ export class ReportsController {
     res.status(200).json({
       success: true,
       data: { trends },
+    });
+  };
+
+  stage17Financial = async (req: Request, res: Response): Promise<void> => {
+    const parsed = rangeSchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new ValidationError("Invalid Stage 17 report date range parameters.");
+    }
+    const report = await this.reportsService.getStage17FinancialReport({
+      preset: parsed.data.preset,
+      date: parsed.data.date,
+      dateFrom: parsed.data.dateFrom,
+      dateTo: parsed.data.dateTo,
+      dateFilterMode: parsed.data.dateFilterMode,
+    });
+    res.status(200).json({
+      success: true,
+      data: { report },
+    });
+  };
+
+  stage17LifetimeSummary = async (_req: Request, res: Response): Promise<void> => {
+    const lifetime = await this.reportsService.getStage17LifetimeSummary();
+    res.status(200).json({
+      success: true,
+      data: { lifetime },
+    });
+  };
+
+  stage17DrillDown = async (req: Request, res: Response): Promise<void> => {
+    const rawTopic = String(req.params.topic ?? "").trim() as Stage17DrillDownTopic;
+    if (!STAGE17_DRILLDOWN_TOPICS.has(rawTopic)) {
+      throw new ValidationError("Unsupported Stage 17 drill-down topic.");
+    }
+    const parsed = drillDownBaseSchema
+      .extend({
+        scope: z.string().trim().optional(),
+        method: z.string().trim().optional(),
+        mode: z.string().trim().optional(),
+      })
+      .safeParse(req.query);
+    if (!parsed.success) {
+      throw new ValidationError("Invalid Stage 17 drill-down parameters.");
+    }
+    const drillDown = await this.reportsService.getStage17DrillDown(
+      rawTopic,
+      parsed.data
+    );
+    res.status(200).json({
+      success: true,
+      data: { drillDown },
     });
   };
 

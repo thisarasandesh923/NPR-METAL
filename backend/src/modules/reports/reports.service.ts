@@ -44,8 +44,18 @@ import {
 } from "./financial-drilldown.repository.js";
 import {
   resolveReportingPeriod,
+  type DateFilterMode,
   type ReportingPeriodInput,
 } from "./reporting-period.js";
+import {
+  fetchStage17DrillDown,
+  fetchStage17FinancialReport,
+  fetchStage17LifetimeSummary,
+  type Stage17DrillDownResultDto,
+  type Stage17DrillDownTopic,
+  type Stage17FinancialReportDto,
+  type Stage17LifetimeSummaryDto,
+} from "./stage17-financial-report.repository.js";
 
 export interface FinancialReportRequest extends ReportingPeriodInput {
   page?: number;
@@ -130,6 +140,45 @@ export class ReportsService {
   ): Promise<FinancialTrendsResult> {
     const period = resolveReportingPeriod(input, { defaultPreset: "today" });
     return fetchFinancialTrends(this.pool, period);
+  }
+
+  async getStage17FinancialReport(
+    input: ReportingPeriodInput = {}
+  ): Promise<Stage17FinancialReportDto> {
+    const period = resolveReportingPeriod(input, { defaultPreset: "today" });
+    const mode: DateFilterMode =
+      input.dateFilterMode === "recorded" ? "recorded" : "effective";
+    return fetchStage17FinancialReport(this.pool, period, mode);
+  }
+
+  async getStage17LifetimeSummary(): Promise<Stage17LifetimeSummaryDto> {
+    return fetchStage17LifetimeSummary(this.pool);
+  }
+
+  async getStage17DrillDown(
+    topic: Stage17DrillDownTopic,
+    input: ReportingPeriodInput & {
+      scope?: string;
+      method?: string;
+      mode?: string;
+      search?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<Stage17DrillDownResultDto> {
+    const period = resolveReportingPeriod(input, { defaultPreset: "today" });
+    const mode: DateFilterMode =
+      input.dateFilterMode === "recorded" ? "recorded" : "effective";
+    return fetchStage17DrillDown(this.pool, topic, {
+      period,
+      dateFilterMode: mode,
+      scope: input.scope,
+      method: input.method,
+      mode: input.mode,
+      search: input.search,
+      page: Math.max(1, Math.trunc(input.page ?? 1)),
+      pageSize: Math.min(100, Math.max(1, Math.trunc(input.pageSize ?? 25))),
+    });
   }
 
   async getSalesDrillDown(

@@ -1208,7 +1208,13 @@ export async function fetchOperationalExpenses(
 }
 
 export async function recordOperationalExpense(body: {
-  expenseDate: string;
+  expenseDate?: string;
+  dateEntryMode?: "SAME_DAY" | "LATE_ENTRY";
+  expenseOccurrenceDate?: string;
+  actualPaidDate?: string;
+  paidFromCustody?: "CASHIER_DRAWER" | "OWNER_SAFE";
+  lateEntryReasonCode?: string;
+  lateEntryReasonNote?: string;
   category: string;
   description: string;
   amount: string;

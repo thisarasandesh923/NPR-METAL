@@ -3,6 +3,8 @@ import { MainLayout } from "./components/layout/MainLayout.tsx";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary.tsx";
 import { AuthProvider, useAuth } from "./context/AuthContext.tsx";
 import { LanguageProvider } from "./i18n/LanguageContext.tsx";
+import { ChristmasProvider } from "./features/seasonal/ChristmasContext.tsx";
+import { ChristmasSnowfall } from "./features/seasonal/ChristmasEffects.tsx";
 import { OwnerApprovalsPage } from "./features/approvals/OwnerApprovalsPage.tsx";
 import {
   clearSavedNavigation,
@@ -21,13 +23,16 @@ import { MaterialPricesPage } from "./features/materials/MaterialPricesPage.tsx"
 import { DailyOperationsPage } from "./features/operations/DailyOperationsPage.tsx";
 import { WorkersMachinesPage } from "./features/operations/WorkersMachinesPage.tsx";
 import { CashierAdminPage } from "./features/owner/components/CashierAdminPage.tsx";
+import { BankVerificationsPage } from "./features/owner/components/BankVerificationsPage.tsx";
+import { CashAccountabilityPage } from "./features/owner/components/CashAccountabilityPage.tsx";
+import { HistoricalRecoveryPage } from "./features/owner/components/HistoricalRecoveryPage.tsx";
 import { OwnerDashboard } from "./features/owner/components/OwnerDashboard.tsx";
 import { OutstandingCollectionsPage } from "./features/collections/OutstandingCollectionsPage.tsx";
 import { PayrollPage } from "./features/payroll/PayrollPage.tsx";
 import type { AppScreen } from "./types/auth.ts";
 
 export function AuthenticatedAppShell() {
-  const { user, logout, isLoggingOut, logoutError } = useAuth();
+  const { user, features, logout, isLoggingOut, logoutError } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
 
   // Initialize screen state: restore from sessionStorage if available for authenticated user, else role default
@@ -163,6 +168,10 @@ export function AuthenticatedAppShell() {
                 >
                   <OwnerDashboard
                     user={user}
+                    stage17Enabled={
+                      features.stage17BusinessDatesEnabled ||
+                      features.stage17NonCashEnabled
+                    }
                     onOpenHistory={() => navigateTo("invoices")}
                     onSelectInvoice={openInvoice}
                     onNavigate={(s) => navigateTo(s)}
@@ -227,6 +236,33 @@ export function AuthenticatedAppShell() {
                 </ProtectedRoute>
               ) : activeScreen === "daily-operations" ? (
                 <DailyOperationsPage user={user} />
+              ) : activeScreen === "bank-verifications" ? (
+                <ProtectedRoute
+                  allowedRoles={["OWNER"]}
+                  onFallbackHome={() =>
+                    navigateTo(getDefaultScreenForRole(user.role))
+                  }
+                >
+                  <BankVerificationsPage />
+                </ProtectedRoute>
+              ) : activeScreen === "historical-recovery" ? (
+                <ProtectedRoute
+                  allowedRoles={["OWNER"]}
+                  onFallbackHome={() =>
+                    navigateTo(getDefaultScreenForRole(user.role))
+                  }
+                >
+                  <HistoricalRecoveryPage />
+                </ProtectedRoute>
+              ) : activeScreen === "cash-accountability" ? (
+                <ProtectedRoute
+                  allowedRoles={["OWNER"]}
+                  onFallbackHome={() =>
+                    navigateTo(getDefaultScreenForRole(user.role))
+                  }
+                >
+                  <CashAccountabilityPage />
+                </ProtectedRoute>
               ) : activeScreen === "new-invoice" ? (
                 <NewInvoicePage
                   replacesInvoiceId={screenState.replacesInvoiceId}
@@ -281,6 +317,10 @@ export function AuthenticatedAppShell() {
                 >
                   <OwnerDashboard
                     user={user}
+                    stage17Enabled={
+                      features.stage17BusinessDatesEnabled ||
+                      features.stage17NonCashEnabled
+                    }
                     onOpenHistory={() => navigateTo("invoices")}
                     onSelectInvoice={openInvoice}
                     onNavigate={(s) => navigateTo(s)}
@@ -313,7 +353,10 @@ export function App() {
   return (
     <AuthProvider>
       <LanguageProvider>
-        <AuthenticatedAppShell />
+        <ChristmasProvider>
+          <ChristmasSnowfall />
+          <AuthenticatedAppShell />
+        </ChristmasProvider>
       </LanguageProvider>
     </AuthProvider>
   );
